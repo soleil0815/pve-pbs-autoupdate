@@ -52,6 +52,12 @@ RHYTHMS = [("weekly", "Every week", "Jede Woche"),
 MAILS = [("always", "After every run", "Nach jedem Lauf"),
          ("problems", "Only if there is something to do", "Nur wenn etwas zu tun ist"),
          ("never", "Never", "Nie")]
+WAYS = [("proxmox", "With a type of its own", "Mit eigenem Typ",
+         "Has the type pve-auto-update. A matcher can pick out exactly this and leave other system mails out.",
+         "Hat den Typ pve-auto-update. Ein Matcher kann genau das auswählen und andere Systemmails draußen lassen."),
+        ("root", "As a mail to root", "Als Mail an root",
+         "Has the type system-mail, like all other mails to root on this host.",
+         "Hat den Typ system-mail, wie alle anderen Mails an root auf diesem Host.")]
 TYPES = {"pve": ("Proxmox VE", "Proxmox VE"),
          "pbs": ("Proxmox Backup Server", "Proxmox Backup Server"),
          "both": ("Proxmox VE and Backup Server", "Proxmox VE und Backup Server")}
@@ -574,6 +580,34 @@ def main_page(lang, s, st, message, nodes=(), node=""):
     mails = "".join(f'<label class="choice"><input type="radio" name="mail" value="{key}"'
                     f'{" checked" if key == st.get("MAIL") else ""}><span>{t(en, de)}</span></label>'
                     for key, en, de in MAILS)
+    # Only Proxmox VE from this version of the tool on offers the choice
+    own = st.get("VIA") == "proxmox"
+    ways = ""
+    if "VIA" in st:
+        ways = f'<fieldset><legend>{t("How they are sent", "Versandweg")}</legend>' + "".join(
+            f'<label class="choice"><input type="radio" name="via" value="{key_}"{" checked" if key_ == st["VIA"] else ""}>'
+            f'<span>{t(en, de)}<br><span class="mut">{t(en2, de2)}</span></span></label>'
+            for key_, en, de, en2, de2 in WAYS) + "</fieldset>"
+    if own:
+        intro = t("Go to the notification targets that are set up in Proxmox.",
+                  "Gehen an die Benachrichtigungsziele, die in Proxmox eingerichtet sind.")
+        hint = t("Look at the notification matchers in Proxmox. The test and reports without problems have the severity "
+                 "info. If a matcher only lets warnings and errors through, set it to match any rule and add a rule: "
+                 "match field, match type Regex, field type, value:",
+                 "Schau in Proxmox in die Matcher der Benachrichtigungen. Der Test und Berichte ohne Probleme haben den "
+                 "Schweregrad info. Lässt ein Matcher nur Warnungen und Fehler durch, stell ihn auf „Mindestens eine "
+                 "Unterregel trifft zu“ und nimm eine Regel dazu: Feldwert, Vergleichsart Regex, Feld type, Wert:"
+                 ) + "</p><pre>^pve-auto-update$</pre><p>" + t(
+                     "Also check that the target has a mail address.",
+                     "Prüfe auch, ob beim Ziel eine Mailadresse hinterlegt ist.")
+    else:
+        intro = t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
+                  "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")
+        hint = t("Look at the notification matchers in Proxmox. Mails to root have the severity unknown. If a matcher only "
+                 "lets warnings and errors through, add unknown there. Also check that root has a mail address.",
+                 "Schau in Proxmox in die Matcher der Benachrichtigungen. Mails an root haben den Schweregrad unknown. "
+                 "Lässt ein Matcher nur Warnungen und Fehler durch, wähle dort zusätzlich unknown aus. Prüfe auch, ob bei "
+                 "root eine Mailadresse hinterlegt ist.")
     if st.get("TYPE") == "pbs":
         note = t("Before that, the storage is checked, and that no backup, verification or garbage collection is running.",
                  "Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup, keine Prüfung und keine "
@@ -623,22 +657,16 @@ def main_page(lang, s, st, message, nodes=(), node=""):
 {containers_html(lang, key, st, where)}
 <form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}{where}</h2>
 {key}
-<p class="mut">{t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
-                  "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")}</p>
+<p class="mut">{intro}</p>
 <fieldset><legend>{t("Report about the runs", "Bericht über die Läufe")}</legend>{mails}</fieldset>
-<fieldset><legend>{t("New versions of this tool", "Neue Versionen dieses Tools")}</legend>
+{ways}<fieldset><legend>{t("New versions of this tool", "Neue Versionen dieses Tools")}</legend>
 <label class="choice"><input type="checkbox" name="news" value="yes"{" checked" if st.get("NEWS") == "yes" else ""}>
 <span>{t("Tell me about new versions", "Über neue Versionen benachrichtigen")}<br><span class="mut">{
     t("Looks on GitHub once a day, one mail per version. Nothing is installed by itself.",
       "Schaut einmal am Tag bei GitHub nach, eine Mail je Version. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
 <div class="row"><button class="primary">{t("Save", "Speichern")}</button>
-<button formaction="/testmail">{t("Send test mail", "Testmail schicken")}</button></div>
-<details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{
-    t("Look at the notification matchers in Proxmox. Mails to root have the severity unknown. If a matcher only lets "
-      "warnings and errors through, add unknown there. Also check that root has a mail address.",
-      "Schau in Proxmox in die Matcher der Benachrichtigungen. Mails an root haben den Schweregrad unknown. Lässt ein "
-      "Matcher nur Warnungen und Fehler durch, wähle dort zusätzlich unknown aus. Prüfe auch, ob bei root eine "
-      "Mailadresse hinterlegt ist.")}</p></details></form>
+<button formaction="/testmail">{t("Save and send test mail", "Speichern und Testmail schicken")}</button></div>
+<details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{hint}</p></details></form>
 <section class="card"><h2>{t("Actions", "Aktionen")}{where}</h2><div class="row">
 {button(key, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
 <form method="get" action="/log">{f'<input type="hidden" name="node" value="{e(node)}">' if node else ""}<button>{t("Log", "Protokoll")}</button></form>
@@ -744,7 +772,7 @@ class Server(ThreadingHTTPServer):
             log(f"Error: {type(ex).__name__}: {ex}")
 
 
-ACTIONS = {"/testmail": ("testmail", "Test mail sent.", "Testmail verschickt."),
+ACTIONS = {"/testmail": ("testmail", "Settings saved, test mail sent.", "Einstellungen gespeichert, Testmail verschickt."),
            "/off": ("off", "Schedule switched off.", "Zeitplan abgeschaltet."),
            "/start": ("start", "Update started.", "Update gestartet."),
            "/oldcron": ("oldcron", "Old entry disabled.", "Alter Eintrag stillgelegt.")}
@@ -969,6 +997,9 @@ class Handler(BaseHTTPRequestHandler):
                 action = self.notify(fields), "Setting saved.", "Einstellung gespeichert."
             else:
                 action = ACTIONS.get(path)
+            if path == "/testmail":
+                # The button is in the form with the settings, so test what is selected there
+                command(lang, self.notify(fields), node)
             if action:
                 command(lang, action[0], node)
                 log(f"{s['name']} from {self.address}: {node} {action[0]}")
@@ -995,7 +1026,12 @@ class Handler(BaseHTTPRequestHandler):
         mail = fields.get("mail", [""])[0]
         if mail not in [m[0] for m in MAILS]:
             raise Problem("Please select when to send a report.", "Bitte auswählen, wann ein Bericht kommt.")
-        return f"notify {mail} {'yes' if 'news' in fields else 'no'}"
+        line = f"notify {mail} {'yes' if 'news' in fields else 'no'}"
+        if "via" in fields:
+            if fields["via"][0] not in [w[0] for w in WAYS]:
+                raise Problem("Please select how to send it.", "Bitte den Versandweg auswählen.")
+            line += " " + fields["via"][0]
+        return line
 
     @staticmethod
     def containers(fields):

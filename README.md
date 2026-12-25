@@ -45,7 +45,7 @@ In a cluster, one node is enough to start with, see [Cluster](#cluster).
 
 ### Updating the tool
 
-It never updates itself, but it tells you: once a day it looks on GitHub for a new release. If there is one, root gets
+It never updates itself, but it tells you: once a day it looks on GitHub for a new release. If there is one, you get
 **one** mail, and the web interface shows a button to update to it. You can also look for a new version right away. Your
 settings are kept, and if the new web interface does not start, the old version is put back. Running the installation
 command again works as well. In a cluster, the button updates all nodes.
@@ -96,32 +96,42 @@ Guests that are not moved by HA are shut down with the host. In a cluster, set t
 
 ## Reports
 
-After every run, root gets a mail: the result, which packages were updated on the host and in each container, what was
-skipped and what went wrong. If the host restarts, the mail is sent about a minute after it is back up. **If it does not come back, there is
-no mail**, so this does not replace monitoring.
+After every run you get a report: the result, which packages were updated on the host and in each container, what was
+skipped and what went wrong. If the host restarts, it is sent about a minute after it is back up. **If it does not come
+back, there is no report**, so this does not replace monitoring.
 
-Proxmox passes mails to root on to the notification targets you have set up. In the web interface you can choose to get
-reports only if there is something to do, or never, and send a test mail.
+The reports go to the notification targets you have set up in Proxmox. In the web interface you can choose to get them
+only if there is something to do, or never, and send a test mail. There are two ways to send them:
 
-**The test mail does not arrive?** Look at the notification matchers. Proxmox gives forwarded mails to root the type
-`system-mail` and the severity `unknown`. A matcher that only lets `warning` and `error` through therefore drops them.
+| | With a type of its own | As a mail to root |
+|---|---|---|
+| Available on | Proxmox VE | Proxmox VE and Backup Server |
+| Type | `pve-auto-update` | `system-mail`, like all mails to root |
+| Severity | `info`, `warning` or `error` | always `unknown` |
+| Default | new installations | installations from before 0.6.0, Backup Server |
 
-There are two ways to let them through:
+<img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with the choice how they are sent">
 
-- **Add a rule:** set the top of the filter to *at least one rule matches*, then add a rule of the type *match field* with
-  the field `type` and the value `system-mail`. If the top stays at *all rules match*, nothing gets through, because
-  then a mail would need both.
-- **Add the severity `unknown`** to the existing severity rule.
+### The test mail does not arrive?
 
-Either way, all mails to root on this host get through, for example output of cron jobs as well, but no more `info`
-messages than before.
+Then a notification matcher in Proxmox probably holds it back. A matcher that only lets `warning` and `error` through
+drops reports without problems. Set the top of the filter to *at least one rule matches* and add a rule of the type
+*match field*. If the top stays at *all rules match*, nothing gets through, because then a report would need both.
+
+- **With a type of its own:** match type *Regex*, field `type`, value `^pve-auto-update$`. The type is not in the list
+  of *Exact*, because Proxmox only offers its own types there. Other system mails stay out.
+- **As a mail to root:** match type *Exact*, field `type`, value `system-mail`. This lets all mails to root on this host
+  through, for example output of cron jobs as well.
 
 <img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
-<sub>Example of such a matcher (German interface)</sub>
+<sub>Example with the mail to root (German interface)</sub>
 
 Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
 Proxmox VE and Backup Server each have their own notification settings. See the
 [Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
+
+The type of its own uses the Perl module `PVE::Notify`. Proxmox does not officially support that for other programs. If it
+stops working after an update of Proxmox, the reports go to root instead, and the log says so.
 
 ## LXC containers
 
@@ -161,7 +171,7 @@ systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
 pve-auto-update.sh --self-update  # update this tool to the newest release
 pve-auto-update.sh --update-all   # the same, and then the other nodes of the cluster
-pve-auto-update.sh --test-mail    # send a test mail to root
+pve-auto-update.sh --test-mail    # send a test mail
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
 ```
