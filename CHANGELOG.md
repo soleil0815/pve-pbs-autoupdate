@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 – 2026-12-25
+
+- **Report after a restart:** it got lost if a new run was started before it had been sent. A waiting report is now sent
+  first.
+- It is now sent about a minute after the boot has finished. Right after the boot, network, name server or mail target
+  may not be ready yet, for example if they run in a guest of the same host.
+
 ## 0.3.0 – 2026-12-25
 
 - **Report about every run** as a mail to root: result, updated, new and removed packages of the host and of each

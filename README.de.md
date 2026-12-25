@@ -75,7 +75,7 @@ Gäste, die nicht per HA umziehen, fahren mit dem Host herunter. Im Cluster hilf
 ## Berichte
 
 Nach jedem Lauf bekommt root eine Mail: das Ergebnis, welche Pakete auf dem Host und in jedem Container aktualisiert
-wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt die Mail, sobald er wieder da ist.
+wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt die Mail etwa eine Minute, nachdem er wieder oben ist.
 **Kommt er nicht zurück, gibt es keine Mail.** Eine Überwachung ersetzt das also nicht.
 
 Proxmox leitet Mails an root an die Benachrichtigungsziele weiter, die du eingerichtet hast. In der Weboberfläche kannst
