@@ -97,13 +97,13 @@ class Input(unittest.TestCase):
 
     def test_notify(self):
         self.assertEqual(web.Handler.notify({"mail": ["problems"], "news": ["yes"]}), "notify problems yes")
-        self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["proxmox"]}), "notify never no proxmox -")
+        self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["root"]}), "notify never no root -")
         self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["target:a.b"], "to": ["a@b.de, c+d@e.org;\n"]}),
                          "notify never no target:a.b a@b.de,c+d@e.org")
         for to in ("a", "-x@y", "a@b@c", "a@b\r\nBcc:x@y", "a@b $(id)", "ä@b.de"):
             with self.assertRaises(web.Problem):
                 web.Handler.notify({"mail": ["never"], "via": ["root"], "to": [to]})
-        for bad in ({}, {"mail": ["x"]}, {"mail": ["never"], "via": ["x"]}, {"mail": ["never"], "via": ["target:a b"]}, {"mail": ["never no"]}):
+        for bad in ({}, {"mail": ["x"]}, {"mail": ["never"], "via": ["proxmox"]}, {"mail": ["never"], "via": ["target:a b"]}, {"mail": ["never no"]}):
             with self.assertRaises(web.Problem):
                 web.Handler.notify(bad)
 

@@ -101,32 +101,24 @@ skipped and what went wrong. If the host restarts, it is sent about a minute aft
 back, there is no report**, so this does not replace monitoring.
 
 The reports go to the notification targets you have set up in Proxmox. In the web interface you can choose to get them
-only if there is something to do, or never, and send a test mail. There are three ways to send them:
+only if there is something to do, or never, and send a test mail. There are two ways to send them:
 
-| | Directly through a target | With a type of its own | As a mail to root |
-|---|---|---|---|
-| Available on | Proxmox VE and Backup Server | Proxmox VE | Proxmox VE and Backup Server |
-| Matchers | not used | type `pve-auto-update`, severity `info`, `warning` or `error` | type `system-mail`, severity `unknown` |
-| Default | no | new installations | installations from before 0.6.0, Backup Server |
-
-**Directly through a target** is the simplest way: the tool uses an SMTP or sendmail target that is set up in Proxmox, with
-its server, sign-in and sender. You can enter one or more recipients, or leave the field empty for the addresses of the
-target. Gotify and webhook targets do not work this way.
+- **Directly through a mail target**, the simplest way. The tool uses an SMTP or sendmail target that is set up in
+  Proxmox, with its server, sign-in and sender. The notification matchers are not used. You can enter one or more
+  recipients, or leave the field empty for the addresses of the target. Gotify and webhook targets do not work this way.
+- **As a mail to root**, the default. Proxmox passes it on through its matchers to the targets set up there.
 
 <img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with the choice how they are sent">
 
 ### The test mail does not arrive?
 
-**Directly through a target:** test the target in Proxmox. If that works, look in the spam folder and in the log of the tool.
+**Directly through a target:** test the target in Proxmox. If that works, look in the spam folder and in the log of the
+tool.
 
-**With the other two ways** a notification matcher in Proxmox probably holds it back. A matcher that only lets `warning` and `error` through
-drops reports without problems. Set the top of the filter to *at least one rule matches* and add a rule of the type
-*match field*. If the top stays at *all rules match*, nothing gets through, because then a report would need both.
-
-- **With a type of its own:** match type *Regex*, field `type`, value `^pve-auto-update$`. The type is not in the list
-  of *Exact*, because Proxmox only offers its own types there. Other system mails stay out.
-- **As a mail to root:** match type *Exact*, field `type`, value `system-mail`. This lets all mails to root on this host
-  through, for example output of cron jobs as well.
+**As a mail to root:** a matcher probably holds it back. Mails to root have the type `system-mail` and the severity
+`unknown`, so a matcher that only lets `warning` and `error` through drops them. Set the top of the filter to *at least one
+rule matches* and add a rule: *match field*, *Exact*, field `type`, value `system-mail`. This lets all mails to root on this
+host through, for example output of cron jobs as well. If you do not want that, use the direct way.
 
 <img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
 <sub>Example with the mail to root (German interface)</sub>
@@ -134,9 +126,6 @@ drops reports without problems. Set the top of the filter to *at least one rule 
 Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
 Proxmox VE and Backup Server each have their own notification settings. See the
 [Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
-
-The type of its own uses the Perl module `PVE::Notify`. Proxmox does not officially support that for other programs. If it
-stops working after an update of Proxmox, the reports go to root instead, and the log says so.
 
 ## LXC containers
 

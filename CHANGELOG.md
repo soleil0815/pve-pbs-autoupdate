@@ -6,6 +6,9 @@
   sendmail target that is already set up in Proxmox, with its server, sign-in and sender. No matcher has to be changed.
 - **Recipients of your own:** enter one or more addresses, or leave the field empty for those of the target.
 - If the target is gone or the mail server refuses the mail, the report goes to root as before.
+- **Removed:** the notification type of its own from 0.6.0. The direct way is simpler and also works on Backup Server. If
+  you had chosen it, the update switches to the first mail target you set up, or to the mail to root if there is none. You can remove
+  a matcher rule for `pve-auto-update`.
 
 ## 0.6.0 – 2026-12-26
 

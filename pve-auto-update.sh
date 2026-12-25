@@ -65,7 +65,6 @@ WEB_USER=pve-auto-update
 WEB_PORT=8016
 REPO=soleil0815/pve-pbs-autoupdate
 MEMBERS=/etc/pve/.members
-NOTIFY=/usr/share/perl5/PVE/Notify.pm       # the notification system of Proxmox VE
 TEMPLATES=/usr/share/pve-manager/templates/default
 OLD_CRON=/etc/cron.d/pve-auto-update       # from a version before the first release
 
@@ -93,17 +92,13 @@ conf_load() {
     RESTART=$(conf_get RESTART NEUSTART yes)
     NEWS=$(conf_get NEWS NEWS yes)
     MAIL=$(conf_get MAIL MAIL always)
-    # Installations from before 0.6.0 keep the mail to root, their matchers are made for it
-    if ! can_notify || [ -f "$CONF" ]; then VIA=root; else VIA=proxmox; fi
-    VIA=$(conf_get VIA VIA "$VIA")
+    VIA=$(conf_get VIA VIA root)
+    [ "$VIA" != proxmox ] || VIA=root      # only in 0.6.0
     TO=$(conf_get TO TO '')
     CT=$(conf_get CT CT no)
     CT_LIST=$(conf_get CT_LIST CT_LISTE '')
     CT_NO_SNAP=$(conf_get CT_NO_SNAP CT_OHNE_SNAP no)
 }
-
-# Only Proxmox VE lets others send a notification with a type of their own
-can_notify() { [ -f "$NOTIFY" ] && [ -d "$TEMPLATES" ]; }
 
 conf_save() {
     printf '%s=%s\n' LANGUAGE "$L" DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
@@ -663,6 +658,16 @@ EOF
 install_all() {
     # Settings of version 0.1.0: write them with the new names
     if [ -n "$(conf_raw TAGE)" ]; then conf_load; conf_save || return 1; fi
+    # Version 0.6.0 had a notification type of its own. Whoever used it has a matcher that
+    # lets no mail to root through, so go on with the first target that was set up.
+    rm -f "$TEMPLATES/pve-auto-update-subject.txt.hbs" "$TEMPLATES/pve-auto-update-body.txt.hbs" \
+        "$TEMPLATES/pve-auto-update-body.html.hbs"
+    if [ "$(conf_raw VIA)" = proxmox ]; then
+        conf_load
+        first=$(mail_target '' 2>/dev/null | grep '|.' | grep -v '^mail-to-root|' | head -n 1)
+        if target_valid "${first%%|*}"; then VIA=target:${first%%|*}; fi
+        conf_save || return 1
+    fi
     if ! units_core || ! units_news || ! units_web; then
         m "Installation failed." "Installation fehlgeschlagen." >&2
         return 1
@@ -696,8 +701,6 @@ uninstall() {
         "$UNITS/pve-auto-update-cmd.socket" "$UNITS/pve-auto-update-cmd@.service" \
         "$UNITS/pve-auto-update-news.service" "$UNITS/pve-auto-update-news.timer" \
         "$CONF" "$OLD_CRON" "$SELF"
-    rm -f "$TEMPLATES/pve-auto-update-subject.txt.hbs" "$TEMPLATES/pve-auto-update-body.txt.hbs" \
-        "$TEMPLATES/pve-auto-update-body.html.hbs"
     rm -rf "${WEB%/*}" "$STATE_DIR"
     if id "$WEB_USER" >/dev/null 2>&1; then userdel "$WEB_USER"; fi
     systemctl daemon-reload
@@ -933,7 +936,7 @@ news() {
     newest=$(new_version) || return 0
     log "[INFO]" "Version $newest is available." "Version $newest ist verfügbar."
     [ "$(cat "$STATE_DIR/told" 2>/dev/null)" = "$newest" ] && return 0
-    tell notice "$(m "Proxmox Auto-Update $newest is available" "Proxmox Auto-Update $newest ist verfügbar")" "$(m \
+    tell "$(m "Proxmox Auto-Update $newest is available" "Proxmox Auto-Update $newest ist verfügbar")" "$(m \
 "A new version of Proxmox Auto-Update is available for $NODE.
 
 Installed: $VERSION
@@ -955,20 +958,19 @@ sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)\"
         printf '%s\n' "$newest" >"$STATE_DIR/told"
 }
 
-# tell SEVERITY SUBJECT BODY - the way that is set, and to root if that does not work
+# tell SUBJECT BODY - the way that is set, and to root if that does not work
 tell() {
     tell_as_set "$@" && return 0
     [ "$VIA" = root ] && return 1
     log "[WARN]" "The chosen way of sending failed, sending it to root." \
         "Der eingestellte Versandweg hat nicht geklappt, es geht an root."
-    tell_root "$2" "$3"
+    tell_root "$1" "$2"
 }
 
 tell_as_set() {
     case $VIA in
-        proxmox)  can_notify && tell_proxmox "$@" ;;
-        target:*) mail_target "${VIA#target:}" "$2" "$3" ;;
-        *)        tell_root "$2" "$3" ;;
+        target:*) mail_target "${VIA#target:}" "$1" "$2" ;;
+        *)        tell_root "$1" "$2" ;;
     esac
 }
 
@@ -1103,27 +1105,6 @@ if refused:
 ' "$config" "$secrets" "$users" "${TO:-}"
 }
 
-# Notification with the type pve-auto-update, so that a matcher can pick it out
-tell_proxmox() {
-    # shellcheck disable=SC1083
-    printf '%s\n' '{{ subject }}' >"$TEMPLATES/pve-auto-update-subject.txt.hbs" &&
-        printf '%s\n' '{{ message }}' >"$TEMPLATES/pve-auto-update-body.txt.hbs" &&
-        printf '%s\n' '<html><body><pre>{{ message }}</pre></body></html>' \
-            >"$TEMPLATES/pve-auto-update-body.html.hbs" || return 1
-    # shellcheck disable=SC2016
-    printf '%s\n' "$1" "$2" "$3" | timeout 120 perl -e '
-        use strict; use warnings;
-        use PVE::Cluster; use PVE::INotify; use PVE::Notify;
-        binmode STDIN, ":encoding(UTF-8)";
-        chomp(my $severity = <STDIN>);
-        chomp(my $subject = <STDIN>);
-        my $message = do { local $/; <STDIN> };
-        PVE::Cluster::cfs_update();
-        my $data = { %{ PVE::Notify::common_template_data() }, subject => $subject, message => $message };
-        my $fields = { type => "pve-auto-update", hostname => PVE::INotify::nodename() };
-        PVE::Notify::notify($severity, "pve-auto-update", $data, $fields);'
-}
-
 # Mail to root. Proxmox passes it on to the notification targets set up there.
 tell_root() {
     has sendmail || return 1
@@ -1138,7 +1119,7 @@ tell_root() {
 # Without the way out over root: the test is meant to show whether the chosen way works
 test_mail() {
     conf_load
-    tell_as_set info "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
+    tell_as_set "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
 "This is a test mail from Proxmox Auto-Update on $NODE.
 
 If you can read it, reports about the runs and hints about new versions
@@ -1233,12 +1214,7 @@ report_send() {
         tail_lines="$tail_lines
 "
     fi
-    case $state,$(sed -n 2p "$STATE_DIR/last-run") in
-        ok,*)       severity=info ;;
-        *,Success*) severity=warning ;;
-        *)          severity=error ;;
-    esac
-    if ! tell "$severity" "$subject" "$(m \
+    if ! tell "$subject" "$(m \
 "Result:   $last
 Host:     $NODE
 Started:  $begin, took $minutes min" \
@@ -1513,7 +1489,6 @@ show_status() {
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
         NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)" \
         UPDATING "$updating" SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
-    can_notify && echo OWNTYPE=yes
     printf '%s=%s\n' VIA "$VIA" TO "$TO"
     mail_target '' 2>/dev/null | sed 's/^/TARGET=/'
     crontab_old | sed 's/^/OLDCRON=/'
@@ -1576,7 +1551,6 @@ request() {
                 4,always,yes|4,always,no|4,problems,yes|4,problems,no|4,never,yes|4,never,no)
                     case $4 in
                         root) ;;
-                        proxmox) can_notify || { invalid; return 0; } ;;
                         target:*)
                             target_valid "${4#target:}" || { invalid; return 0; } ;;
                         *) invalid; return 0 ;;

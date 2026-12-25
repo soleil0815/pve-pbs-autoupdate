@@ -174,55 +174,7 @@ check "a new installation clears the failure" "$r" no
 "$self" --uninstall >/dev/null 2>&1
 rm -rf /etc/pve "$stub/curl"
 
-# Notifications with a type of their own. PVE::Notify is a stand-in that writes down
-# what it gets.
-perl_dir=/usr/share/perl5/PVE
-templates=/usr/share/pve-manager/templates/default
-mkdir -p "$perl_dir" "$templates" /etc/pve/local; : >/etc/pve/local/pve-ssl.pem; : >/etc/pve/local/pve-ssl.key
-echo 'package PVE::Cluster; sub cfs_update {} 1;' >"$perl_dir/Cluster.pm"
-echo 'package PVE::INotify; sub nodename { "pve1" } 1;' >"$perl_dir/INotify.pm"
-cat >"$perl_dir/Notify.pm" <<EOF
-package PVE::Notify;
-sub common_template_data { return { hostname => "pve1" } }
-sub notify {
-    my (\$severity, \$template, \$data, \$fields) = @_;
-    die "refused\\n" if -e "$tmp/refuse";
-    open(my \$f, ">>:encoding(UTF-8)", "$tmp/notified") or die;
-    print \$f "\$severity \$template \$fields->{type} \$fields->{hostname} \$data->{subject}\\n\$data->{message}";
-}
-1;
-EOF
-sh "$repo/install.sh" >/dev/null 2>&1
-via() { echo 'en status' | "$self" --request | sed -n 's/^VIA=//p'; }
 fake apt-get 'exit 0'
-rm -f /etc/pve-auto-update.conf "$tmp/mail"
-check "new installation: own type" "$(via)" proxmox
-printf 'LANGUAGE=de\nMAIL=always\nNEWS=yes\n' >/etc/pve-auto-update.conf
-check "existing installation: stays with the mail to root" "$(via)" root
-check "older web interface without the choice" "$(echo 'de notify always yes' | "$self" --request)$(via)" OKroot
-check "choose the own type" "$(echo 'de notify always yes proxmox' | "$self" --request)$(via)" OKproxmox
-check "refused: other way" "$(echo 'en notify always yes x' | "$self" --request)" "ERROR Invalid input"
-"$self" --test-mail
-check "type, severity and umlauts" "$(sed -n '1p;/Läufe/p' "$tmp/notified" | tr '\n' '|')" "info pve-auto-update pve-auto-update pve1 $(uname -n | cut -d. -f1): Testmail|Wenn du sie liest, kommen auch die Berichte über die Läufe und die|"
-if [ -e "$tmp/mail" ]; then r=yes; else r=no; fi
-check "no mail to root as well" "$r" no
-check "templates" "$(cat "$templates"/pve-auto-update-*.hbs | tr '\n' '|')" "<html><body><pre>{{ message }}</pre></body></html>|{{ message }}|{{ subject }}|"
-: >"$tmp/refuse"
-if "$self" --test-mail 2>/dev/null; then r=yes; else r=no; fi
-check "a refused test is an error" "$r" no
-rm -f "$tmp/notified" "$tmp/mail"
-"$self" --run >/dev/null 2>&1
-check "a refused report goes to root" "$(subjects | grep -c .)" 1
-rm -f "$tmp/refuse" "$tmp/mail"
-"$self" --run >/dev/null 2>&1
-check "report without problems" "$(sed -n 1p "$tmp/notified" | cut -d' ' -f1-3)" "info pve-auto-update pve-auto-update"
-rm -f "$tmp/notified"; fake apt-get 'exit 100'
-"$self" --run >/dev/null 2>&1
-check "failed update" "$(sed -n 1p "$tmp/notified" | cut -d' ' -f1)" error
-fake apt-get 'exit 0'
-"$self" --uninstall >/dev/null 2>&1
-check "templates are removed" "$(ls "$templates")" ""
-rm -rf /etc/pve "$perl_dir" /usr/share/pve-manager
 
 # Straight through a mail target that is set up in Proxmox. A small SMTP server writes
 # down what it gets, and refuses recipients that start with "no".
@@ -260,8 +212,11 @@ printf 'smtp: other\n\tpassword wrong\n\nsmtp: mine\n\tpassword geh eim#ü\n' >/
 printf 'smtp: mine\n\tserver 127.0.0.1\n\tport 8025\n\tmode insecure\n\tusername me\n\tfrom-address pbs@example.com\n\tmailto a@example.com\n\tmailto-user root@pam\n\nsmtp: off\n\tserver x\n\tdisable true\n' >/etc/proxmox-backup/notifications.cfg
 rm -f /etc/pve-auto-update.conf "$tmp/mail"
 sh "$repo/install.sh" >/dev/null 2>&1
-check "targets of the Backup Server" "$(ask 'en status' | grep '^TARGET\|^VIA\|^OWN' | tr '\n' ' ')" "VIA=root TARGET=mail-to-root|root@example.com TARGET=mine|a@example.com, root@example.com "
+check "targets of the Backup Server" "$(ask 'en status' | grep '^TARGET\|^VIA' | tr '\n' ' ')" "VIA=root TARGET=mail-to-root|root@example.com TARGET=mine|a@example.com, root@example.com "
 check "choose a target" "$(ask 'en notify always yes target:mine -')" OK
+sed -i 's/^VIA=.*/VIA=proxmox/' /etc/pve-auto-update.conf
+sh "$repo/install.sh" >/dev/null 2>&1
+check "own type of 0.6.0: goes on with the target" "$(ask 'en status' | grep '^VIA')" VIA=target:mine
 "$self" --test-mail
 check "password and recipients of the target" "$(tr -d '\r' <"$tmp/smtp" | tr '\n' ' ')" "AUTH PLAIN $(printf '\0me\0geh eim#ü' | base64) rcpt to:<a@example.com> rcpt to:<root@example.com> "
 rm -f "$tmp/smtp"
