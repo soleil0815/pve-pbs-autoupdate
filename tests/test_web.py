@@ -97,7 +97,8 @@ class Input(unittest.TestCase):
 
     def test_notify(self):
         self.assertEqual(web.Handler.notify({"mail": ["problems"], "news": ["yes"]}), "notify problems yes")
-        for bad in ({}, {"mail": ["x"]}, {"mail": ["never no"]}):
+        self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["proxmox"]}), "notify never no proxmox")
+        for bad in ({}, {"mail": ["x"]}, {"mail": ["never"], "via": ["x"]}, {"mail": ["never no"]}):
             with self.assertRaises(web.Problem):
                 web.Handler.notify(bad)
 

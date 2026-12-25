@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 – 2026-12-26
+
+- **Notifications with a type of their own** on Proxmox VE: reports, hints about new versions and the test have the type
+  `pve-auto-update`. A matcher can let exactly these through and leave out other system mails, such as those of cron jobs.
+  They also have a real severity: `info` if all is well, `warning` if there is something to do, `error` if a run failed.
+- New installations use this. **Existing ones keep the mail to root** until you change it under Notifications, because
+  their matchers are made for it.
+- Backup Server stays with the mail to root. It has no way to send a notification with another type.
+- The test mail now saves the notification settings first, so that it tests what is selected.
+
 ## 0.5.0 – 2026-12-25
 
 - **The whole cluster on one page:** every node shows all nodes with their next update, last run and version. Choose one

@@ -46,7 +46,7 @@ Im Cluster reicht für den Anfang ein Knoten, siehe [Cluster](#cluster).
 ### Das Tool aktualisieren
 
 Es aktualisiert sich nie von selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einem neuen Release. Gibt
-es eins, bekommt root **eine** Mail, und die Weboberfläche zeigt einen Knopf zum Aktualisieren. Du kannst auch sofort nach
+es eins, bekommst du **eine** Mail, und die Weboberfläche zeigt einen Knopf zum Aktualisieren. Du kannst auch sofort nach
 einer neuen Version suchen. Die Einstellungen bleiben, und startet die neue Weboberfläche nicht, kommt die alte Version
 zurück. Den Installationsbefehl noch einmal auszuführen geht genauso. Im Cluster aktualisiert der Knopf alle Knoten.
 
@@ -99,33 +99,43 @@ Gäste, die nicht per HA umziehen, fahren mit dem Host herunter. Im Cluster hilf
 
 ## Berichte
 
-Nach jedem Lauf bekommt root eine Mail: das Ergebnis, welche Pakete auf dem Host und in jedem Container aktualisiert
-wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt die Mail etwa eine Minute, nachdem er wieder oben ist.
-**Kommt er nicht zurück, gibt es keine Mail.** Eine Überwachung ersetzt das also nicht.
+Nach jedem Lauf bekommst du einen Bericht: das Ergebnis, welche Pakete auf dem Host und in jedem Container aktualisiert
+wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt der Bericht etwa eine Minute, nachdem er
+wieder da ist. **Kommt der Host nicht zurück, kommt auch kein Bericht.** Eine Überwachung ersetzt das also nicht.
 
-Proxmox leitet Mails an root an die Benachrichtigungsziele weiter, die du eingerichtet hast. In der Weboberfläche kannst
-du Berichte auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken.
+Die Berichte gehen an die Benachrichtigungsziele, die du in Proxmox eingerichtet hast. In der Weboberfläche kannst du sie
+auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken. Es gibt zwei Versandwege:
 
-**Die Testmail kommt nicht an?** Dann schau in die Matcher der Benachrichtigungen. Weitergeleitete Mails an root bekommen
-von Proxmox den Typ `system-mail` und den Schweregrad `unknown`. Ein Matcher, der nur `warning` und `error` durchlässt,
-hält sie deshalb zurück.
+| | Mit eigenem Typ | Als Mail an root |
+|---|---|---|
+| Verfügbar auf | Proxmox VE | Proxmox VE und Backup Server |
+| Typ | `pve-auto-update` | `system-mail`, wie alle Mails an root |
+| Schweregrad | `info`, `warning` oder `error` | immer `unknown` |
+| Voreinstellung | neue Installationen | Installationen von vor 0.6.0, Backup Server |
 
-So lässt du sie durch, eins von beidem reicht:
+<img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Auswahl des Versandwegs">
 
-- **Eine Regel dazunehmen:** Oben im Filter *Mindestens eine Unterregel trifft zu* einstellen und mit dem Plus eine Regel
-  vom Typ *Feldwert* anlegen, Feld *Benachrichtigungstyp* (`type`), Wert `system-mail`. Bleibt oben eingestellt, dass
-  alle Regeln zutreffen müssen, kommt nichts durch, denn dann müsste eine Mail beides erfüllen.
-- **Den Schweregrad `unknown`** in der vorhandenen Regel zusätzlich auswählen.
+### Die Testmail kommt nicht an?
 
-In beiden Fällen kommen alle Mails durch, die auf dem Host an root gehen, also zum Beispiel auch Ausgaben von Cronjobs.
-Mehr `info`-Meldungen bekommst du nicht.
+Dann hält sie vermutlich ein Benachrichtigungs-Matcher in Proxmox zurück. Ein Matcher, der nur `warning` und `error`
+durchlässt, verwirft Berichte ohne Probleme. Stell oben im Filter *Mindestens eine Unterregel trifft zu* ein und nimm eine
+Regel vom Typ *Feldwert* dazu. Bleibt oben eingestellt, dass alle Regeln zutreffen müssen, kommt nichts durch, denn dann
+müsste ein Bericht beides erfüllen.
+
+- **Mit eigenem Typ:** Vergleichsart *Regex*, Feld `type`, Wert `^pve-auto-update$`. Unter *Exakt* steht der Typ nicht in
+  der Liste, weil Proxmox dort nur seine eigenen Typen anbietet. Andere Systemmails bleiben draußen.
+- **Als Mail an root:** Vergleichsart *Exakt*, Feld `type`, Wert `system-mail`. Damit kommen alle Mails durch, die auf dem
+  Host an root gehen, zum Beispiel auch Ausgaben von Cronjobs.
 
 <img src=".github/readme/matcher-de.png" alt="Benachrichtigungs-Matcher in Proxmox: Mindestens eine Unterregel trifft zu, Schweregrad warning oder error, Feld type ist system-mail" width="80%"><br>
-<sub>So sieht ein passender Matcher aus</sub>
+<sub>Beispiel für die Mail an root</sub>
 
 Prüfe außerdem, ob bei root eine Mailadresse hinterlegt ist (*Berechtigungen → Benutzer* oder *Zugriffskontrolle*), falls
 dein Ziel an `root@pam` schickt. Proxmox VE und Backup Server haben jeweils eigene Einstellungen. Mehr dazu in der
 [Proxmox-Dokumentation](https://pve.proxmox.com/wiki/Notifications).
+
+Der eigene Typ nutzt das Perl-Modul `PVE::Notify`. Offiziell unterstützt Proxmox das für andere Programme nicht. Geht es
+nach einem Proxmox-Update nicht mehr, landen die Berichte stattdessen bei root, und das Protokoll sagt es dir.
 
 ## LXC-Container
 
