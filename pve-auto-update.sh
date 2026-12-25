@@ -23,7 +23,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.3.0
+VERSION=0.3.1
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -35,6 +35,9 @@ export PATH LC_ALL DEBIAN_FRONTEND HOME
 
 # How many minutes to wait until a restart is safe
 WAIT_MIN=60
+
+# Seconds between the end of the boot and the report, so that guests can come up
+MAIL_DELAY=${MAIL_DELAY:-60}
 
 NODE=$(uname -n | cut -d. -f1)
 STATE_DIR=/var/lib/pve-auto-update
@@ -291,10 +294,24 @@ check() {
 after_restart() {
     clean_up
     rc=$?
-    # The report of the run that restarted this host. Only if it really was a restart.
-    [ -f "$REPORT.restart" ] || return "$rc"
-    [ "$(cat "$REPORT.restart")" = "$(cat "$BOOT_ID")" ] && return "$rc"
-    rm -f "$REPORT.restart"
+    report_waiting || return "$rc"
+    # Right after the boot the mail can get lost: network, name server or mail
+    # target may not be ready, for example because they run in a guest of this host.
+    timeout 900 systemctl is-system-running --wait >/dev/null 2>&1
+    sleep "$MAIL_DELAY"
+    report_after_restart "$rc"
+    return "$rc"
+}
+
+# Is there a report of a run that restarted this host? Only if it really was a restart.
+report_waiting() {
+    [ -f "$REPORT.restart" ] && [ "$(cat "$REPORT.restart")" != "$(cat "$BOOT_ID")" ]
+}
+
+# Sends it. mv makes sure that only one process does, a new run may be faster.
+report_after_restart() {
+    report_waiting && mv "$REPORT.restart" "$REPORT.sending" 2>/dev/null || return 0
+    rm -f "$REPORT.sending"
     conf_load
     # Keep the part about the containers
     CT_RESULT_EN=$(sed -n '2s/^Successful, restarting//p' "$STATE_DIR/last-run")
@@ -305,15 +322,13 @@ after_restart() {
         printf '\n'
         m "Back since $since with kernel $kernel" "Wieder da seit $since mit Kernel $kernel"
     } >>"$REPORT"
-    if [ "$rc" -eq 0 ]; then
+    if [ "$1" -eq 0 ]; then
         result "Successful, restarted" "Erfolgreich, neu gestartet"
-        report_send
     else
         result "Restarted, but cleaning up failed" "Neu gestartet, aber Aufräumen gescheitert"
         report_problem
-        report_send
     fi
-    return "$rc"
+    report_send
 }
 
 # Lets go of the lock and Ceph noout once the cluster is complete again
@@ -1393,6 +1408,8 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
 conf_load
+# A report that is still waiting after a restart goes first, otherwise it would be lost
+report_after_restart 0 9>&-
 report_begin
 # Containers first: if the host restarts afterwards, they run with their new
 # libraries right away. Without a complete cluster nothing happens at all.

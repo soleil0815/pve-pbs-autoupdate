@@ -87,11 +87,20 @@ check "no report before the restart" "$(subjects)" ""
 "$repo/pve-auto-update.sh" --after-restart
 check "no report without a real restart" "$(subjects)" ""
 echo other >"$state/report.restart"
-"$repo/pve-auto-update.sh" --after-restart
+MAIL_DELAY=0 "$repo/pve-auto-update.sh" --after-restart
 check "report after the restart" "$(subjects)" "$node: packages updated: 1, restarted"
 "$repo/pve-auto-update.sh" --after-restart
 check "only one report" "$(subjects | wc -l)" 1
+
+# A new run before the report was sent must not swallow it
+echo "installed foo 1" >"$tmp/packages"; rm -f "$tmp/mail"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+echo other >"$state/report.restart"
 rm -f /run/reboot-required
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+MAIL_DELAY=0 "$repo/pve-auto-update.sh" --after-restart
+check "a new run sends the waiting report first" "$(subjects)" "$node: packages updated: 1, restarted
+$node: nothing to update on the host"
 
 fake apt-get 'exit 100'
 rm -f "$tmp/mail"; echo MAIL=problems >>/etc/pve-auto-update.conf

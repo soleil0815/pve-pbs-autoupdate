@@ -73,7 +73,7 @@ Guests that are not moved by HA are shut down with the host. In a cluster, set t
 ## Reports
 
 After every run, root gets a mail: the result, which packages were updated on the host and in each container, what was
-skipped and what went wrong. If the host restarts, the mail is sent once it is back. **If it does not come back, there is
+skipped and what went wrong. If the host restarts, the mail is sent about a minute after it is back up. **If it does not come back, there is
 no mail**, so this does not replace monitoring.
 
 Proxmox passes mails to root on to the notification targets you have set up. In the web interface you can choose to get
