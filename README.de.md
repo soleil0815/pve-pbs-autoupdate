@@ -1,0 +1,114 @@
+# PVE PBS Auto-Update
+
+Änderungen: siehe [CHANGELOG.md](CHANGELOG.md). · [English version](README.md)
+
+Geplante Updates für **Proxmox VE** und **Proxmox Backup Server**, mit ein paar Klicks in einer kleinen
+Weboberfläche eingestellt. Du wählst Wochentage, Uhrzeit und Rhythmus. Der Host installiert seine Updates und
+startet **nur neu, wenn es nötig ist** (meist nach einem neuen Kernel), und **nur, wenn es gerade gefahrlos geht**.
+
+> **Hinweis:** Das Tool ist in erster Linie für meinen eigenen Einsatz entstanden. Es installiert Updates und startet
+> Hosts unbeaufsichtigt neu. Die Nutzung geschieht auf eigene Verantwortung. Probiere es zuerst auf einem unkritischen Host.
+>
+> Das ist eine frühe Version, die noch niemand Unabhängiges geprüft hat. Es ist **kein offizielles Proxmox-Projekt** und
+> steht in keiner Verbindung zur Proxmox Server Solutions GmbH. Proxmox ist deren eingetragene Marke.
+
+<p align="center">
+  <img src=".github/readme/overview.png" alt="Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart" width="80%"><br>
+  <sub>Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src=".github/readme/containers.png" alt="Auf Wunsch: ausgewählte LXC-Container mit aktualisieren"><br><sub>Auf Wunsch: ausgewählte LXC-Container mit aktualisieren</sub></td>
+    <td width="50%"><img src=".github/readme/backup-server.png" alt="Dasselbe auf dem Backup Server, dunkel"><br><sub>Dasselbe auf dem Backup Server, dunkel</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/readme/check.png" alt="Prüfen, was einem Neustart gerade im Weg steht"><br><sub>Prüfen, was einem Neustart gerade im Weg steht</sub></td>
+    <td width="50%"><img src=".github/readme/login.png" alt="Anmeldung mit dem Proxmox-Konto"><br><sub>Anmeldung mit dem Proxmox-Konto</sub></td>
+  </tr>
+</table>
+
+## Installation
+
+Als root auf dem Proxmox-VE-Host oder dem Backup Server:
+
+```sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupdate/main/install.sh)"
+```
+
+Danach `https://<host>:8016` öffnen und mit dem Proxmox-Konto anmelden. Geplant ist erst etwas, wenn du den Zeitplan
+einschaltest. Ist die Proxmox-Firewall aktiv, gib Port 8016 für dein Admin-Netz frei.
+
+Im Cluster gehört das Tool auf **jeden** Knoten. Jeder Knoten hat seinen eigenen Zeitplan.
+
+Zum Aktualisieren des Tools denselben Befehl noch einmal ausführen. Die Einstellungen bleiben erhalten. Es
+aktualisiert sich nicht selbst.
+
+## Was bei einem Lauf passiert
+
+1. Im Cluster müssen alle Knoten da sein. Sonst passiert nichts.
+2. Ausgewählte LXC-Container werden aktualisiert, wenn du das eingeschaltet hast.
+3. `apt-get update` und `apt-get dist-upgrade` auf dem Host. Vorhandene Konfigurationsdateien bleiben.
+4. Ist ein Neustart nötig, müssen diese Prüfungen passen. Was es auf dem Host nicht gibt, entfällt:
+
+| Prüfung | Neustart nur, wenn |
+|---|---|
+| Cluster | alle Stimmen da sind |
+| Laufende Aufgaben | kein Backup, keine Migration, keine Prüfung und keine Garbage Collection läuft (offene Konsolen zählen nicht) |
+| Ceph | `HEALTH_OK`; für den Neustart wird `noout` für diesen Host gesetzt |
+| ZFS | alle Pools gesund sind und kein Resilvering läuft |
+| iSCSI und SAN | die Speicher erreichbar sind und kein Multipath-Pfad ausgefallen ist |
+
+Passt etwas nicht, wartet das Tool bis zu einer Stunde und verschiebt den Neustart dann auf den nächsten Lauf. Im
+Cluster sorgt eine Sperre dafür, dass immer nur **ein Knoten zugleich** neu startet. Kommt ein Knoten nicht zurück,
+bleiben die anderen oben.
+
+Nach einem fehlgeschlagenen Update gibt es nie einen Neustart. Ein gepinnter Kernel (`proxmox-boot-tool kernel pin`)
+wird beachtet.
+
+Gäste, die nicht per HA umziehen, fahren mit dem Host herunter. Im Cluster hilft die HA-Shutdown-Policy `migrate`.
+
+## LXC-Container
+
+Standardmäßig aus. Du wählst die Container einzeln aus.
+
+- Geht mit apt, apk, dnf, yum, zypper und pacman, also mit Debian, Devuan, Ubuntu, Alpine, Fedora, CentOS, AlmaLinux,
+  Rocky Linux, openSUSE und Arch Linux. Nicht mit Gentoo und NixOS.
+- Vor jedem Update entsteht ein Snapshot, der letzte bleibt liegen. Zurückspielen musst du ihn selbst. Kann der
+  Speicher keine Snapshots, wird der Container übersprungen, außer du erlaubst es.
+- Gestoppte und gesperrte Container werden übersprungen.
+- Aktualisiert werden nur Systempakete, nicht Docker-Images oder an der Paketverwaltung vorbei installierte Programme.
+
+## Sicherheit
+
+- **Keine eigenen Konten.** Die Anmeldung prüft die Proxmox-API auf demselben Host, auch mit TOTP und
+  Wiederherstellungsschlüsseln. WebAuthn geht nicht. Rein kommt nur, wer das System ändern und neu starten darf
+  (`Sys.Modify` und `Sys.PowerMgmt` bei Proxmox VE, `Sys.PowerManagement` beim Backup Server).
+- Der Webserver läuft **ohne Root-Rechte**. Er kann über einen lokalen Socket nur eine feste Liste geprüfter Befehle
+  an den Root-Teil schicken.
+- Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
+- **Port 8016 nie aus dem Internet erreichbar machen.**
+
+Sicherheitslücken bitte wie in [SECURITY.md](SECURITY.md) beschrieben melden.
+
+## Kommandozeile
+
+```sh
+pve-auto-update.sh                # Textmenü
+pve-auto-update.sh --pruefen      # Neustart-Bedingungen anzeigen, ändert nichts
+journalctl -u pve-auto-update     # Protokoll der Läufe
+```
+
+## Entfernen
+
+In der Weboberfläche unter *Komplett entfernen* oder:
+
+```sh
+pve-auto-update.sh --entfernen
+```
+
+Installierte Updates und Container-Snapshots bleiben.
+
+## Lizenz
+
+[AGPL-3.0](LICENSE)
