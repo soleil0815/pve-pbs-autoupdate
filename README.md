@@ -1,0 +1,113 @@
+# PVE PBS Auto-Update
+
+Changes: see [CHANGELOG.md](CHANGELOG.md). · [Deutsche Version](README.de.md)
+
+Scheduled updates for **Proxmox VE** and **Proxmox Backup Server**, set up with a few clicks in a small web
+interface. Pick the weekdays, the time and how often. The host installs its updates and restarts **only if it has
+to** (usually after a new kernel) and **only if it is safe** at that moment.
+
+> **Note:** This tool was built primarily for my own use. It installs updates and restarts hosts unattended. If you
+> use it, you do so at your own risk. Try it on a host that is not critical first.
+>
+> This is an early version. It has not been audited by a third party. It is **not an official Proxmox project** and
+> not affiliated with Proxmox Server Solutions GmbH. Proxmox is their registered trademark.
+
+The web interface is currently in **German only**.
+
+<p align="center">
+  <img src=".github/readme/overview.png" alt="Schedule: weekdays, time, how often, automatic restart" width="80%"><br>
+  <sub>Schedule: weekdays, time, how often, automatic restart</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src=".github/readme/containers.png" alt="Optional: update selected LXC containers too"><br><sub>Optional: update selected LXC containers too</sub></td>
+    <td width="50%"><img src=".github/readme/backup-server.png" alt="The same on Proxmox Backup Server, dark mode"><br><sub>The same on Proxmox Backup Server, dark mode</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/readme/check.png" alt="Check what would prevent a restart right now"><br><sub>Check what would prevent a restart right now</sub></td>
+    <td width="50%"><img src=".github/readme/login.png" alt="Sign in with your Proxmox account"><br><sub>Sign in with your Proxmox account</sub></td>
+  </tr>
+</table>
+
+## Installation
+
+As root on the Proxmox VE or Proxmox Backup Server host:
+
+```sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupdate/main/install.sh)"
+```
+
+Then open `https://<host>:8016` and sign in with your Proxmox account. Nothing is scheduled until you switch the
+schedule on. If the Proxmox firewall is active, allow port 8016 from your admin network.
+
+In a cluster, install it on **every** node. Each node has its own schedule.
+
+To update the tool, run the same command again. Your settings are kept. It does not update itself.
+
+## What happens in a run
+
+1. In a cluster, all nodes must be online. Otherwise nothing happens.
+2. Selected LXC containers are updated, if you switched that on.
+3. `apt-get update` and `apt-get dist-upgrade` on the host. Existing configuration files are kept.
+4. If a restart is needed, these checks must pass. What does not exist on the host is skipped:
+
+| Check | Restart only if |
+|---|---|
+| Cluster | all votes are present |
+| Running tasks | no backup, migration, verification or garbage collection is running (open consoles do not count) |
+| Ceph | `HEALTH_OK`; `noout` is set for this host during the restart |
+| ZFS | all pools are healthy, no resilvering |
+| iSCSI and SAN | the storages are reachable and no multipath path has failed |
+
+If a check fails, the tool waits for up to an hour and then postpones the restart to the next run. In a cluster, a
+lock makes sure that only **one node restarts at a time**. If a node does not come back, the others stay up.
+
+A failed update never leads to a restart. A pinned kernel (`proxmox-boot-tool kernel pin`) is respected.
+
+Guests that are not moved by HA are shut down with the host. In a cluster, set the HA shutdown policy to `migrate`.
+
+## LXC containers
+
+Off by default. You choose the containers one by one.
+
+- Works with apt, apk, dnf, yum, zypper and pacman, so with Debian, Devuan, Ubuntu, Alpine, Fedora, CentOS,
+  AlmaLinux, Rocky Linux, openSUSE and Arch Linux. Not with Gentoo and NixOS.
+- A snapshot is taken before each update, and the latest one is kept. Rolling back is up to you. If the storage has
+  no snapshots, the container is skipped unless you allow it.
+- Stopped and locked containers are skipped.
+- Only system packages are updated, not Docker images or software installed outside the package manager.
+
+## Security
+
+- **No separate accounts.** Sign-in is checked by the Proxmox API on the same host, including TOTP and recovery
+  keys. WebAuthn is not supported. Only accounts that may modify and restart the system get in (`Sys.Modify` plus
+  `Sys.PowerMgmt` on Proxmox VE or `Sys.PowerManagement` on Backup Server).
+- The web server runs **without root rights**. It can only send a fixed list of validated commands to the root part
+  through a local socket.
+- It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
+- **Never expose port 8016 to the internet.**
+
+Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Command line
+
+```sh
+pve-auto-update.sh                # text menu
+pve-auto-update.sh --pruefen      # show the restart checks, changes nothing
+journalctl -u pve-auto-update     # log of the runs
+```
+
+## Removing it
+
+In the web interface under *Komplett entfernen*, or:
+
+```sh
+pve-auto-update.sh --entfernen
+```
+
+Installed updates and container snapshots stay.
+
+## License
+
+[AGPL-3.0](LICENSE)
