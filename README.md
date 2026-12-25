@@ -151,6 +151,7 @@ Off by default. You choose the containers one by one.
   server on one node can send these commands to all nodes.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
   or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
+  With the direct way of sending, the mail server of the target is contacted as well.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
 - For reports straight through a mail target, the root part reads server, user name and password of this target from the
   Proxmox configuration. The password is not copied, shown or logged, and the web server never gets it.

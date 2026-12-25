@@ -155,6 +155,7 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   den Webserver auf einem Knoten übernimmt, kann diese Befehle an alle Knoten schicken.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
   Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
+  Beim direkten Versand kommt der Mailserver des Ziels dazu.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
 - Für Berichte direkt über ein Mailziel liest der Root-Teil Server, Benutzername und Passwort dieses Ziels aus der
   Proxmox-Konfiguration. Das Passwort wird nicht kopiert, angezeigt oder protokolliert, und der Webserver bekommt es nie.
@@ -171,7 +172,7 @@ systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
 pve-auto-update.sh --self-update  # dieses Tool auf das neueste Release bringen
 pve-auto-update.sh --update-all   # dasselbe, danach die anderen Knoten im Cluster
-pve-auto-update.sh --test-mail    # Testmail an root schicken
+pve-auto-update.sh --test-mail    # Testmail schicken
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe
 ```
