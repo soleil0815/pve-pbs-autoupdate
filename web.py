@@ -52,12 +52,24 @@ RHYTHMS = [("weekly", "Every week", "Jede Woche"),
 MAILS = [("always", "After every run", "Nach jedem Lauf"),
          ("problems", "Only if there is something to do", "Nur wenn etwas zu tun ist"),
          ("never", "Never", "Nie")]
-WAYS = [("proxmox", "With a type of its own", "Mit eigenem Typ",
-         "Has the type pve-auto-update. A matcher can pick out exactly this and leave other system mails out.",
-         "Hat den Typ pve-auto-update. Ein Matcher kann genau das auswählen und andere Systemmails draußen lassen."),
-        ("root", "As a mail to root", "Als Mail an root",
-         "Has the type system-mail, like all other mails to root on this host.",
-         "Hat den Typ system-mail, wie alle anderen Mails an root auf diesem Host.")]
+ROOT_WAY = ("root", "As a mail to root", "Als Mail an root",
+            "Goes through the notification matchers of Proxmox, with the type system-mail like all mails to root.",
+            "Geht durch die Benachrichtigungs-Matcher von Proxmox, mit dem Typ system-mail wie alle Mails an root.")
+
+
+def ways_of(st):
+    """What this host offers: (value, English, German, explanation in English, in German)."""
+    direct = []
+    for target in st.get("TARGET", []):
+        name, _, to = target.partition("|")
+        direct.append((f"target:{name}", f"Directly through the target {name}", f"Direkt über das Ziel {name}",
+                       (f"To {to}. " if to else "No mail address set there. ") +
+                       "Does not go through the matchers, so none has to be changed.",
+                       (f"An {to}. " if to else "Dort ist keine Mailadresse hinterlegt. ") +
+                       "Geht nicht durch die Matcher, dort musst du also nichts ändern."))
+    return direct + [ROOT_WAY]
+
+
 TYPES = {"pve": ("Proxmox VE", "Proxmox VE"),
          "pbs": ("Proxmox Backup Server", "Proxmox Backup Server"),
          "both": ("Proxmox VE and Backup Server", "Proxmox VE und Backup Server")}
@@ -229,11 +241,13 @@ def overview(lang):
 
 
 def status(lang, node=""):
-    st = {"OLDCRON": [], "CTDATA": []}
+    st = {"OLDCRON": [], "CTDATA": [], "TARGET": []}
     for line in command(lang, "status", node).splitlines():
         name, _, value = line.partition("=")
         if name == "OLDCRON":
             st["OLDCRON"].append(value)
+        elif name == "TARGET":
+            st["TARGET"].append(value)
         elif name == "CTDATA":
             st["CTDATA"].append((value.split("|", 3) + [""] * 3)[:4])
         else:
@@ -580,26 +594,25 @@ def main_page(lang, s, st, message, nodes=(), node=""):
     mails = "".join(f'<label class="choice"><input type="radio" name="mail" value="{key}"'
                     f'{" checked" if key == st.get("MAIL") else ""}><span>{t(en, de)}</span></label>'
                     for key, en, de in MAILS)
-    # Only Proxmox VE from this version of the tool on offers the choice
-    own = st.get("VIA") == "proxmox"
     ways = ""
     if "VIA" in st:
         ways = f'<fieldset><legend>{t("How they are sent", "Versandweg")}</legend>' + "".join(
-            f'<label class="choice"><input type="radio" name="via" value="{key_}"{" checked" if key_ == st["VIA"] else ""}>'
-            f'<span>{t(en, de)}<br><span class="mut">{t(en2, de2)}</span></span></label>'
-            for key_, en, de, en2, de2 in WAYS) + "</fieldset>"
-    if own:
-        intro = t("Go to the notification targets that are set up in Proxmox.",
-                  "Gehen an die Benachrichtigungsziele, die in Proxmox eingerichtet sind.")
-        hint = t("Look at the notification matchers in Proxmox. The test and reports without problems have the severity "
-                 "info. If a matcher only lets warnings and errors through, set it to match any rule and add a rule: "
-                 "match field, match type Regex, field type, value:",
-                 "Schau in Proxmox in die Matcher der Benachrichtigungen. Der Test und Berichte ohne Probleme haben den "
-                 "Schweregrad info. Lässt ein Matcher nur Warnungen und Fehler durch, stell ihn auf „Mindestens eine "
-                 "Unterregel trifft zu“ und nimm eine Regel dazu: Feldwert, Vergleichsart Regex, Feld type, Wert:"
-                 ) + "</p><pre>^pve-auto-update$</pre><p>" + t(
-                     "Also check that the target has a mail address.",
-                     "Prüfe auch, ob beim Ziel eine Mailadresse hinterlegt ist.")
+            f'<label class="choice"><input type="radio" name="via" value="{e(key_)}"{" checked" if key_ == st["VIA"] else ""}>'
+            f'<span>{e(t(en, de))}<br><span class="mut">{e(t(en2, de2))}</span></span></label>'
+            for key_, en, de, en2, de2 in ways_of(st))
+        if st["VIA"] not in [w[0] for w in ways_of(st)]:
+            ways += (f'<p class="bad">{t("The target that was set is missing or switched off. Reports go to root.", "Das eingestellte Ziel fehlt oder ist abgeschaltet. Berichte gehen an root.")}'
+                     f' ({e(st["VIA"].removeprefix("target:"))})</p>')
+        ways += (f'</fieldset><fieldset><label class="lab" for="to">{t("Recipients", "Empfänger")}</label>'
+                 f'<input id="to" type="text" name="to" value="{e(st.get("TO", "").replace(",", ", "))}" autocomplete="off">'
+                 f'<span class="mut">{t("Only for the direct way. Several addresses separated by commas. Empty: the addresses set in the target.", "Nur für den direkten Weg. Mehrere Adressen mit Komma trennen. Leer: die Adressen, die im Ziel hinterlegt sind.")}</span></fieldset>')
+    if st.get("VIA", "").startswith("target:"):
+        intro = t("Go directly to the mail target chosen below.", "Gehen direkt an das unten gewählte Mailziel.")
+        hint = t("Check the target in Proxmox with its Test button. If that works, look in the spam folder. The log of the "
+                 "tool on the host shows the reason if the mail server refused the mail:",
+                 "Prüfe das Ziel in Proxmox mit dem Knopf „Test“. Klappt das, schau in den Spamordner. Hat der Mailserver "
+                 "die Mail abgelehnt, steht der Grund auf dem Host im Protokoll:"
+                 ) + "</p><pre>journalctl -t pve-auto-update.sh -n 20</pre><p>"
     else:
         intro = t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
                   "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")
@@ -1028,9 +1041,16 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Please select when to send a report.", "Bitte auswählen, wann ein Bericht kommt.")
         line = f"notify {mail} {'yes' if 'news' in fields else 'no'}"
         if "via" in fields:
-            if fields["via"][0] not in [w[0] for w in WAYS]:
+            if not re.fullmatch(r"root|target:[A-Za-z0-9_][A-Za-z0-9._-]{0,100}", fields["via"][0]):
                 raise Problem("Please select how to send it.", "Bitte den Versandweg auswählen.")
-            line += " " + fields["via"][0]
+            to = [x for x in re.split(r"[\s,;]+", fields.get("to", [""])[0]) if x]
+            for x in to:
+                if not re.fullmatch(r"[A-Za-z0-9._%+][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+", x):
+                    raise Problem(f"This is not a valid mail address: {x[:100]}",
+                                  f"Das ist keine gültige Mailadresse: {x[:100]}")
+            if len(",".join(to)) > 1000:
+                raise Problem("Too many recipients.", "Zu viele Empfänger.")
+            line += f" {fields['via'][0]} {','.join(to) or '-'}"
         return line
 
     @staticmethod

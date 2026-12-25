@@ -11,7 +11,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 stub=/usr/local/sbin
 failed=0
 tmp=$(mktemp -d)
-trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query $stub/curl $stub/ssh $stub/systemd-run; rm -rf "$tmp"' EXIT
+trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query $stub/curl $stub/ssh $stub/systemd-run $stub/proxmox-backup-manager; rm -rf "$tmp"' EXIT
 
 fake() { printf '#!/bin/sh\n%s\n' "$2" >"$stub/$1"; chmod 755 "$stub/$1"; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2"; failed=1; fi; }
@@ -128,6 +128,7 @@ esac
 EOF
 chmod 755 "$stub/curl"
 self=/usr/local/bin/pve-auto-update.sh
+ask() { echo "$1" | "$self" --request 2>/dev/null; }
 installed() { sed -n 's/^VERSION=//p' "$self"; }
 release() {
     echo '{"tag_name": "v9.9.9"}' >"$rel/latest"
@@ -173,55 +174,68 @@ check "a new installation clears the failure" "$r" no
 "$self" --uninstall >/dev/null 2>&1
 rm -rf /etc/pve "$stub/curl"
 
-# Notifications with a type of their own. PVE::Notify is a stand-in that writes down
-# what it gets.
-perl_dir=/usr/share/perl5/PVE
-templates=/usr/share/pve-manager/templates/default
-mkdir -p "$perl_dir" "$templates" /etc/pve/local; : >/etc/pve/local/pve-ssl.pem; : >/etc/pve/local/pve-ssl.key
-echo 'package PVE::Cluster; sub cfs_update {} 1;' >"$perl_dir/Cluster.pm"
-echo 'package PVE::INotify; sub nodename { "pve1" } 1;' >"$perl_dir/INotify.pm"
-cat >"$perl_dir/Notify.pm" <<EOF
-package PVE::Notify;
-sub common_template_data { return { hostname => "pve1" } }
-sub notify {
-    my (\$severity, \$template, \$data, \$fields) = @_;
-    die "refused\\n" if -e "$tmp/refuse";
-    open(my \$f, ">>:encoding(UTF-8)", "$tmp/notified") or die;
-    print \$f "\$severity \$template \$fields->{type} \$fields->{hostname} \$data->{subject}\\n\$data->{message}";
-}
-1;
+fake apt-get 'exit 0'
+
+# Straight through a mail target that is set up in Proxmox. A small SMTP server writes
+# down what it gets, and refuses recipients that start with "no".
+cat >"$tmp/smtp.py" <<'EOF'
+import socketserver, sys
+class H(socketserver.StreamRequestHandler):
+    def handle(self):
+        def say(x): self.wfile.write(x + b"\r\n")
+        say(b"220 x")
+        with open(sys.argv[1], "ab") as f:
+            for line in self.rfile:
+                word = line[:4].upper()
+                if word == b"EHLO": say(b"250-x"); say(b"250 AUTH PLAIN")
+                elif word == b"AUTH": f.write(line); say(b"235 ok")
+                elif word == b"RCPT" and b"<no" in line: say(b"550 no")
+                elif word == b"RCPT": f.write(line); say(b"250 ok")
+                elif word == b"QUIT": say(b"221 x"); return
+                elif word == b"DATA":
+                    say(b"354 x")
+                    for line in self.rfile:
+                        if line == b".\r\n": break
+                    say(b"250 ok")
+                else: say(b"250 ok")
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", 8025), H).serve_forever()
 EOF
-sh "$repo/install.sh" >/dev/null 2>&1
-via() { echo 'en status' | "$self" --request | sed -n 's/^VIA=//p'; }
-fake apt-get 'exit 0'
+python3 "$tmp/smtp.py" "$tmp/smtp" &
+server=$!
+sleep 1
+rm -f "$stub/pveversion"; fake proxmox-backup-manager 'exit 0'
+mkdir -p /etc/proxmox-backup
+: >/etc/proxmox-backup/proxy.pem; : >/etc/proxmox-backup/proxy.key
+printf 'user: root@pam\n\temail root@example.com\n' >/etc/proxmox-backup/user.cfg
+printf 'smtp: other\n\tpassword wrong\n\nsmtp: mine\n\tpassword geh eim#ü\n' >/etc/proxmox-backup/notifications-priv.cfg
+printf 'smtp: mine\n\tserver 127.0.0.1\n\tport 8025\n\tmode insecure\n\tusername me\n\tfrom-address pbs@example.com\n\tmailto a@example.com\n\tmailto-user root@pam\n\nsmtp: off\n\tserver x\n\tdisable true\n' >/etc/proxmox-backup/notifications.cfg
 rm -f /etc/pve-auto-update.conf "$tmp/mail"
-check "new installation: own type" "$(via)" proxmox
-printf 'LANGUAGE=de\nMAIL=always\nNEWS=yes\n' >/etc/pve-auto-update.conf
-check "existing installation: stays with the mail to root" "$(via)" root
-check "older web interface without the choice" "$(echo 'de notify always yes' | "$self" --request)$(via)" OKroot
-check "choose the own type" "$(echo 'de notify always yes proxmox' | "$self" --request)$(via)" OKproxmox
-check "refused: other way" "$(echo 'en notify always yes x' | "$self" --request)" "ERROR Invalid input"
+sh "$repo/install.sh" >/dev/null 2>&1
+check "targets of the Backup Server" "$(ask 'en status' | grep '^TARGET\|^VIA' | tr '\n' ' ')" "VIA=root TARGET=mail-to-root|root@example.com TARGET=mine|a@example.com, root@example.com "
+check "choose a target" "$(ask 'en notify always yes target:mine -')" OK
+sed -i 's/^VIA=.*/VIA=proxmox/' /etc/pve-auto-update.conf
+sh "$repo/install.sh" >/dev/null 2>&1
+check "own type of 0.6.0: goes on with the target" "$(ask 'en status' | grep '^VIA')" VIA=target:mine
 "$self" --test-mail
-check "type, severity and umlauts" "$(sed -n '1p;/Läufe/p' "$tmp/notified" | tr '\n' '|')" "info pve-auto-update pve-auto-update pve1 $(uname -n | cut -d. -f1): Testmail|Wenn du sie liest, kommen auch die Berichte über die Läufe und die|"
-if [ -e "$tmp/mail" ]; then r=yes; else r=no; fi
-check "no mail to root as well" "$r" no
-check "templates" "$(cat "$templates"/pve-auto-update-*.hbs | tr '\n' '|')" "<html><body><pre>{{ message }}</pre></body></html>|{{ message }}|{{ subject }}|"
-: >"$tmp/refuse"
+check "password and recipients of the target" "$(tr -d '\r' <"$tmp/smtp" | tr '\n' ' ')" "AUTH PLAIN $(printf '\0me\0geh eim#ü' | base64) rcpt to:<a@example.com> rcpt to:<root@example.com> "
+rm -f "$tmp/smtp"
+check "recipients of its own" "$(ask 'en notify always yes target:mine x@example.com,y@example.org')" OK
+"$self" --test-mail
+check "sent to these" "$(tr -d '\r' <"$tmp/smtp" | grep rcpt | tr '\n' ' ')" "rcpt to:<x@example.com> rcpt to:<y@example.org> "
+for bad in 'target:mine a' 'target:mine -x@y' 'target:mine a@b,' 'target:mine a@b@c' 'target:mine a@b;id' 'target:-x -' 'target:a/b -' 'proxmox -'; do
+    check "refused: $bad" "$(ask "en notify always yes $bad")" "ERROR Invalid input"
+done
+ask 'en notify always yes target:mine x@example.com,no@example.org' >/dev/null
 if "$self" --test-mail 2>/dev/null; then r=yes; else r=no; fi
-check "a refused test is an error" "$r" no
-rm -f "$tmp/notified" "$tmp/mail"
+check "a refused recipient is an error in the test" "$r" no
+ask 'en notify always yes target:gone -' >/dev/null
+rm -f "$tmp/mail"
 "$self" --run >/dev/null 2>&1
-check "a refused report goes to root" "$(subjects | grep -c .)" 1
-rm -f "$tmp/refuse" "$tmp/mail"
-"$self" --run >/dev/null 2>&1
-check "report without problems" "$(sed -n 1p "$tmp/notified" | cut -d' ' -f1-3)" "info pve-auto-update pve-auto-update"
-rm -f "$tmp/notified"; fake apt-get 'exit 100'
-"$self" --run >/dev/null 2>&1
-check "failed update" "$(sed -n 1p "$tmp/notified" | cut -d' ' -f1)" error
-fake apt-get 'exit 0'
+check "target is gone: the report goes to root" "$(subjects | grep -c .)" 1
+kill "$server"; wait "$server" 2>/dev/null
 "$self" --uninstall >/dev/null 2>&1
-check "templates are removed" "$(ls "$templates")" ""
-rm -rf /etc/pve "$perl_dir" /usr/share/pve-manager
+rm -rf /etc/proxmox-backup "$stub/proxmox-backup-manager"; fake pveversion :
 
 # Other nodes of a cluster. ssh is a stand-in that answers for each address.
 sh "$repo/install.sh" >/dev/null 2>&1 || { mkdir -p /etc/pve/local; : >/etc/pve/local/pve-ssl.pem; : >/etc/pve/local/pve-ssl.key; sh "$repo/install.sh" >/dev/null 2>&1; }
@@ -250,7 +264,6 @@ esac
 EOF
 fake systemd-run "echo \"\$*\" >>$tmp/run"
 chmod 755 "$stub/ssh"
-ask() { echo "$1" | "$self" --request 2>/dev/null; }
 check "overview" "$(ask 'en overview' | tr '\n' ' ')" "OK HOST=busy STATE=ok VERSION=0.4.0 HOST=gone STATE=offline HOST=new STATE=missing HOST=newer STATE=ok VERSION=0.4.0 HOST=old STATE=ok VERSION=0.4.0 HOST=xbad STATE=unreachable HOST=zlast STATE=ok VERSION=0.4.0 "
 if grep -q 10.0.0.3 "$tmp/ssh"; then r=yes; else r=no; fi
 check "an offline node is not contacted" "$r" no

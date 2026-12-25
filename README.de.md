@@ -106,26 +106,23 @@ wieder da ist. **Kommt der Host nicht zurück, kommt auch kein Bericht.** Eine �
 Die Berichte gehen an die Benachrichtigungsziele, die du in Proxmox eingerichtet hast. In der Weboberfläche kannst du sie
 auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken. Es gibt zwei Versandwege:
 
-| | Mit eigenem Typ | Als Mail an root |
-|---|---|---|
-| Verfügbar auf | Proxmox VE | Proxmox VE und Backup Server |
-| Typ | `pve-auto-update` | `system-mail`, wie alle Mails an root |
-| Schweregrad | `info`, `warning` oder `error` | immer `unknown` |
-| Voreinstellung | neue Installationen | Installationen von vor 0.6.0, Backup Server |
+- **Direkt über ein Mailziel**, der einfachste Weg. Das Tool benutzt ein SMTP- oder Sendmail-Ziel, das in Proxmox
+  eingerichtet ist, mit dessen Server, Anmeldung und Absender. Die Matcher werden dabei umgangen. Du kannst einen oder
+  mehrere Empfänger eintragen oder das Feld leer lassen, dann gelten die Adressen aus dem Ziel. Mit Gotify- und
+  Webhook-Zielen geht das nicht.
+- **Als Mail an root**, die Voreinstellung. Proxmox leitet sie durch seine Matcher an die dort eingerichteten Ziele weiter.
 
 <img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Auswahl des Versandwegs">
 
 ### Die Testmail kommt nicht an?
 
-Dann hält sie vermutlich ein Benachrichtigungs-Matcher in Proxmox zurück. Ein Matcher, der nur `warning` und `error`
-durchlässt, verwirft Berichte ohne Probleme. Stell oben im Filter *Mindestens eine Unterregel trifft zu* ein und nimm eine
-Regel vom Typ *Feldwert* dazu. Bleibt oben eingestellt, dass alle Regeln zutreffen müssen, kommt nichts durch, denn dann
-müsste ein Bericht beides erfüllen.
+**Direkt über ein Ziel:** Teste das Ziel in Proxmox. Klappt das, schau in den Spamordner und ins Protokoll des Tools.
 
-- **Mit eigenem Typ:** Vergleichsart *Regex*, Feld `type`, Wert `^pve-auto-update$`. Unter *Exakt* steht der Typ nicht in
-  der Liste, weil Proxmox dort nur seine eigenen Typen anbietet. Andere Systemmails bleiben draußen.
-- **Als Mail an root:** Vergleichsart *Exakt*, Feld `type`, Wert `system-mail`. Damit kommen alle Mails durch, die auf dem
-  Host an root gehen, zum Beispiel auch Ausgaben von Cronjobs.
+**Als Mail an root:** Dann hält sie vermutlich ein Matcher zurück. Mails an root haben den Typ `system-mail` und den
+Schweregrad `unknown`, ein Matcher nur für `warning` und `error` verwirft sie also. Stell oben im Filter *Mindestens eine
+Unterregel trifft zu* ein und nimm eine Regel dazu: *Feldwert*, *Exakt*, Feld `type`, Wert `system-mail`. Damit kommen alle
+Mails durch, die auf dem Host an root gehen, zum Beispiel auch Ausgaben von Cronjobs. Willst du das nicht, nimm den direkten
+Weg.
 
 <img src=".github/readme/matcher-de.png" alt="Benachrichtigungs-Matcher in Proxmox: Mindestens eine Unterregel trifft zu, Schweregrad warning oder error, Feld type ist system-mail" width="80%"><br>
 <sub>Beispiel für die Mail an root</sub>
@@ -133,9 +130,6 @@ müsste ein Bericht beides erfüllen.
 Prüfe außerdem, ob bei root eine Mailadresse hinterlegt ist (*Berechtigungen → Benutzer* oder *Zugriffskontrolle*), falls
 dein Ziel an `root@pam` schickt. Proxmox VE und Backup Server haben jeweils eigene Einstellungen. Mehr dazu in der
 [Proxmox-Dokumentation](https://pve.proxmox.com/wiki/Notifications).
-
-Der eigene Typ nutzt das Perl-Modul `PVE::Notify`. Offiziell unterstützt Proxmox das für andere Programme nicht. Geht es
-nach einem Proxmox-Update nicht mehr, landen die Berichte stattdessen bei root, und das Protokoll sagt es dir.
 
 ## LXC-Container
 
@@ -161,7 +155,10 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   den Webserver auf einem Knoten übernimmt, kann diese Befehle an alle Knoten schicken.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
   Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
+  Beim direkten Versand kommt der Mailserver des Ziels dazu.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
+- Für Berichte direkt über ein Mailziel liest der Root-Teil Server, Benutzername und Passwort dieses Ziels aus der
+  Proxmox-Konfiguration. Das Passwort wird nicht kopiert, angezeigt oder protokolliert, und der Webserver bekommt es nie.
 - **Port 8016 nie aus dem Internet erreichbar machen.**
 
 Sicherheitslücken bitte wie in [SECURITY.md](SECURITY.md) beschrieben melden.
@@ -175,7 +172,7 @@ systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
 pve-auto-update.sh --self-update  # dieses Tool auf das neueste Release bringen
 pve-auto-update.sh --update-all   # dasselbe, danach die anderen Knoten im Cluster
-pve-auto-update.sh --test-mail    # Testmail an root schicken
+pve-auto-update.sh --test-mail    # Testmail schicken
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe
 ```

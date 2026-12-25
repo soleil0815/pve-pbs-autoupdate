@@ -103,25 +103,22 @@ back, there is no report**, so this does not replace monitoring.
 The reports go to the notification targets you have set up in Proxmox. In the web interface you can choose to get them
 only if there is something to do, or never, and send a test mail. There are two ways to send them:
 
-| | With a type of its own | As a mail to root |
-|---|---|---|
-| Available on | Proxmox VE | Proxmox VE and Backup Server |
-| Type | `pve-auto-update` | `system-mail`, like all mails to root |
-| Severity | `info`, `warning` or `error` | always `unknown` |
-| Default | new installations | installations from before 0.6.0, Backup Server |
+- **Directly through a mail target**, the simplest way. The tool uses an SMTP or sendmail target that is set up in
+  Proxmox, with its server, sign-in and sender. The notification matchers are not used. You can enter one or more
+  recipients, or leave the field empty for the addresses of the target. Gotify and webhook targets do not work this way.
+- **As a mail to root**, the default. Proxmox passes it on through its matchers to the targets set up there.
 
 <img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with the choice how they are sent">
 
 ### The test mail does not arrive?
 
-Then a notification matcher in Proxmox probably holds it back. A matcher that only lets `warning` and `error` through
-drops reports without problems. Set the top of the filter to *at least one rule matches* and add a rule of the type
-*match field*. If the top stays at *all rules match*, nothing gets through, because then a report would need both.
+**Directly through a target:** test the target in Proxmox. If that works, look in the spam folder and in the log of the
+tool.
 
-- **With a type of its own:** match type *Regex*, field `type`, value `^pve-auto-update$`. The type is not in the list
-  of *Exact*, because Proxmox only offers its own types there. Other system mails stay out.
-- **As a mail to root:** match type *Exact*, field `type`, value `system-mail`. This lets all mails to root on this host
-  through, for example output of cron jobs as well.
+**As a mail to root:** a matcher probably holds it back. Mails to root have the type `system-mail` and the severity
+`unknown`, so a matcher that only lets `warning` and `error` through drops them. Set the top of the filter to *at least one
+rule matches* and add a rule: *match field*, *Exact*, field `type`, value `system-mail`. This lets all mails to root on this
+host through, for example output of cron jobs as well. If you do not want that, use the direct way.
 
 <img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
 <sub>Example with the mail to root (German interface)</sub>
@@ -129,9 +126,6 @@ drops reports without problems. Set the top of the filter to *at least one rule 
 Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
 Proxmox VE and Backup Server each have their own notification settings. See the
 [Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
-
-The type of its own uses the Perl module `PVE::Notify`. Proxmox does not officially support that for other programs. If it
-stops working after an update of Proxmox, the reports go to root instead, and the log says so.
 
 ## LXC containers
 
@@ -157,7 +151,10 @@ Off by default. You choose the containers one by one.
   server on one node can send these commands to all nodes.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
   or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
+  With the direct way of sending, the mail server of the target is contacted as well.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
+- For reports straight through a mail target, the root part reads server, user name and password of this target from the
+  Proxmox configuration. The password is not copied, shown or logged, and the web server never gets it.
 - **Never expose port 8016 to the internet.**
 
 Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).

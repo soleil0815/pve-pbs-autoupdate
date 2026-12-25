@@ -29,7 +29,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.6.0
+VERSION=0.7.0
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -65,7 +65,6 @@ WEB_USER=pve-auto-update
 WEB_PORT=8016
 REPO=soleil0815/pve-pbs-autoupdate
 MEMBERS=/etc/pve/.members
-NOTIFY=/usr/share/perl5/PVE/Notify.pm       # the notification system of Proxmox VE
 TEMPLATES=/usr/share/pve-manager/templates/default
 OLD_CRON=/etc/cron.d/pve-auto-update       # from a version before the first release
 
@@ -93,20 +92,17 @@ conf_load() {
     RESTART=$(conf_get RESTART NEUSTART yes)
     NEWS=$(conf_get NEWS NEWS yes)
     MAIL=$(conf_get MAIL MAIL always)
-    # Installations from before 0.6.0 keep the mail to root, their matchers are made for it
-    if ! can_notify || [ -f "$CONF" ]; then VIA=root; else VIA=proxmox; fi
-    VIA=$(conf_get VIA VIA "$VIA")
+    VIA=$(conf_get VIA VIA root)
+    [ "$VIA" != proxmox ] || VIA=root      # only in 0.6.0
+    TO=$(conf_get TO TO '')
     CT=$(conf_get CT CT no)
     CT_LIST=$(conf_get CT_LIST CT_LISTE '')
     CT_NO_SNAP=$(conf_get CT_NO_SNAP CT_OHNE_SNAP no)
 }
 
-# Only Proxmox VE lets others send a notification with a type of their own
-can_notify() { [ -f "$NOTIFY" ] && [ -d "$TEMPLATES" ]; }
-
 conf_save() {
     printf '%s=%s\n' LANGUAGE "$L" DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
-        NEWS "$NEWS" MAIL "$MAIL" VIA "$VIA" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
+        NEWS "$NEWS" MAIL "$MAIL" VIA "$VIA" TO "$TO" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
         mv "$CONF.new" "$CONF"
 }
 
@@ -662,6 +658,16 @@ EOF
 install_all() {
     # Settings of version 0.1.0: write them with the new names
     if [ -n "$(conf_raw TAGE)" ]; then conf_load; conf_save || return 1; fi
+    # Version 0.6.0 had a notification type of its own. Whoever used it has a matcher that
+    # lets no mail to root through, so go on with the first target that was set up.
+    rm -f "$TEMPLATES/pve-auto-update-subject.txt.hbs" "$TEMPLATES/pve-auto-update-body.txt.hbs" \
+        "$TEMPLATES/pve-auto-update-body.html.hbs"
+    if [ "$(conf_raw VIA)" = proxmox ]; then
+        conf_load
+        first=$(mail_target '' 2>/dev/null | grep '|.' | grep -v '^mail-to-root|' | head -n 1)
+        if target_valid "${first%%|*}"; then VIA=target:${first%%|*}; fi
+        conf_save || return 1
+    fi
     if ! units_core || ! units_news || ! units_web; then
         m "Installation failed." "Installation fehlgeschlagen." >&2
         return 1
@@ -695,8 +701,6 @@ uninstall() {
         "$UNITS/pve-auto-update-cmd.socket" "$UNITS/pve-auto-update-cmd@.service" \
         "$UNITS/pve-auto-update-news.service" "$UNITS/pve-auto-update-news.timer" \
         "$CONF" "$OLD_CRON" "$SELF"
-    rm -f "$TEMPLATES/pve-auto-update-subject.txt.hbs" "$TEMPLATES/pve-auto-update-body.txt.hbs" \
-        "$TEMPLATES/pve-auto-update-body.html.hbs"
     rm -rf "${WEB%/*}" "$STATE_DIR"
     if id "$WEB_USER" >/dev/null 2>&1; then userdel "$WEB_USER"; fi
     systemctl daemon-reload
@@ -932,7 +936,7 @@ news() {
     newest=$(new_version) || return 0
     log "[INFO]" "Version $newest is available." "Version $newest ist verfügbar."
     [ "$(cat "$STATE_DIR/told" 2>/dev/null)" = "$newest" ] && return 0
-    tell notice "$(m "Proxmox Auto-Update $newest is available" "Proxmox Auto-Update $newest ist verfügbar")" "$(m \
+    tell "$(m "Proxmox Auto-Update $newest is available" "Proxmox Auto-Update $newest ist verfügbar")" "$(m \
 "A new version of Proxmox Auto-Update is available for $NODE.
 
 Installed: $VERSION
@@ -954,35 +958,151 @@ sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)\"
         printf '%s\n' "$newest" >"$STATE_DIR/told"
 }
 
-# tell SEVERITY SUBJECT BODY - the way that is set, and to root if that does not work
+# tell SUBJECT BODY - the way that is set, and to root if that does not work
 tell() {
-    if [ "$VIA" = proxmox ] && can_notify; then
-        tell_proxmox "$@" && return 0
-        log "[WARN]" "Proxmox did not take the notification, sending it to root." \
-            "Proxmox hat die Benachrichtigung nicht angenommen, sie geht an root."
-    fi
-    tell_root "$2" "$3"
+    tell_as_set "$@" && return 0
+    [ "$VIA" = root ] && return 1
+    log "[WARN]" "The chosen way of sending failed, sending it to root." \
+        "Der eingestellte Versandweg hat nicht geklappt, es geht an root."
+    tell_root "$1" "$2"
 }
 
-# Notification with the type pve-auto-update, so that a matcher can pick it out
-tell_proxmox() {
-    # shellcheck disable=SC1083
-    printf '%s\n' '{{ subject }}' >"$TEMPLATES/pve-auto-update-subject.txt.hbs" &&
-        printf '%s\n' '{{ message }}' >"$TEMPLATES/pve-auto-update-body.txt.hbs" &&
-        printf '%s\n' '<html><body><pre>{{ message }}</pre></body></html>' \
-            >"$TEMPLATES/pve-auto-update-body.html.hbs" || return 1
-    # shellcheck disable=SC2016
-    printf '%s\n' "$1" "$2" "$3" | timeout 120 perl -e '
-        use strict; use warnings;
-        use PVE::Cluster; use PVE::INotify; use PVE::Notify;
-        binmode STDIN, ":encoding(UTF-8)";
-        chomp(my $severity = <STDIN>);
-        chomp(my $subject = <STDIN>);
-        my $message = do { local $/; <STDIN> };
-        PVE::Cluster::cfs_update();
-        my $data = { %{ PVE::Notify::common_template_data() }, subject => $subject, message => $message };
-        my $fields = { type => "pve-auto-update", hostname => PVE::INotify::nodename() };
-        PVE::Notify::notify($severity, "pve-auto-update", $data, $fields);'
+tell_as_set() {
+    case $VIA in
+        target:*) mail_target "${VIA#target:}" "$1" "$2" ;;
+        *)        tell_root "$1" "$2" ;;
+    esac
+}
+
+# The other way is past the matchers: the tool uses a mail target that is set up in
+# Proxmox, with its server and sender, and if wanted with recipients of its own.
+target_valid() { case $1 in ''|[!A-Za-z0-9_]*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
+
+# Mail addresses separated by commas
+to_valid() {
+    case $1 in ''|*[!A-Za-z0-9.,_%+@-]*) return 1 ;; esac
+    [ "${#1}" -le 1000 ] || return 1
+    rest=$1,
+    while [ -n "$rest" ]; do
+        case ${rest%%,*} in
+            -*|*@*@*) return 1 ;;
+            ?*@?*) rest=${rest#*,} ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# mail_target NAME SUBJECT BODY - sends a mail through this target. Without a name it
+# lists the targets: "name|recipients".
+mail_target() {
+    if has pveversion; then
+        set -- /etc/pve/notifications.cfg /etc/pve/priv/notifications.cfg /etc/pve/user.cfg "$@"
+    else
+        set -- /etc/proxmox-backup/notifications.cfg /etc/proxmox-backup/notifications-priv.cfg \
+            /etc/proxmox-backup/user.cfg "$@"
+    fi
+    config=$1 secrets=$2 users=$3
+    shift 3
+    printf '%s\n' "$@" | timeout 120 python3 -I -c '
+import base64, smtplib, ssl, subprocess, sys
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
+
+sys.excepthook = lambda kind, value, _: print(f"{kind.__name__}: {value}", file=sys.stderr)
+
+def sections(path):
+    """Configuration of Proxmox: "type: name", then indented "key value" lines."""
+    found = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return found
+    now = {}
+    for line in lines:
+        if line[:1].isspace() and line.strip():
+            key, _, value = line.strip().partition(" ")
+            now.setdefault(key, []).append(value.strip())
+        elif ":" in line and not line.startswith("#"):
+            kind, _, name = line.partition(":")
+            now = found.setdefault((kind.strip(), name.strip()), {})
+    return found
+
+def addresses(path):
+    mails = {}
+    for (kind, name), values in sections(path).items():
+        if kind == "user" and ":" in name:              # Proxmox VE: user:id:enabled:expire:first:last:mail:
+            parts = name.split(":")
+            mails[parts[0]] = parts[5] if len(parts) > 5 else ""
+        elif kind == "user":
+            mails[name] = values.get("email", [""])[0]
+    return mails
+
+config, secrets, users, own = sys.argv[1:]
+wanted, _, rest = sys.stdin.read().partition("\n")
+subject, _, body = rest.partition("\n")
+targets = {("sendmail", "mail-to-root"): {"mailto-user": ["root@pam"]}}     # built in, not in the file
+targets.update((k, v) for k, v in sections(config).items() if k[0] in ("smtp", "sendmail"))
+targets = {k: v for k, v in targets.items() if v.get("disable", ["0"])[0] not in ("1", "true", "yes", "on")}
+mails = addresses(users)
+
+def recipients(t):
+    found = t.get("mailto", []) + [mails.get(u) for u in t.get("mailto-user", [])]
+    return list(dict.fromkeys(x for x in found if x))
+
+if not wanted:
+    for (_, name), t in targets.items():
+        print(name + "|" + ", ".join(recipients(t)))
+    raise SystemExit(0)
+
+for (kind, name), t in targets.items():
+    if name == wanted:
+        break
+else:
+    raise SystemExit("no such target: " + wanted)
+t_all, t = t, {k: v[0] for k, v in t.items()}
+to = own.split(",") if own else recipients(t_all)
+if not to:
+    raise SystemExit("no recipient in target " + wanted)
+sender = t.get("from-address") or "root"
+m = EmailMessage()
+m["Subject"] = subject
+m["From"] = formataddr((t.get("author") or "Proxmox Auto-Update", sender))
+m["To"] = ", ".join(to)
+m["Date"] = formatdate(localtime=True)
+m["Message-ID"] = make_msgid()
+m["Auto-Submitted"] = "auto-generated"
+m.set_content(body)
+if kind == "sendmail":
+    subprocess.run(["sendmail", "-i", "-f", sender, "--", *to], input=m.as_bytes(), timeout=60, check=True)
+    raise SystemExit(0)
+mode = t.get("mode") or "tls"
+port = int(t.get("port") or {"tls": 465, "starttls": 587, "insecure": 25}[mode])
+tls = ssl.create_default_context()
+if mode == "tls":
+    s = smtplib.SMTP_SSL(t["server"], port, timeout=30, context=tls)
+else:
+    s = smtplib.SMTP(t["server"], port, timeout=30)
+with s:
+    if mode == "starttls":
+        s.starttls(context=tls)
+    if t.get("username"):
+        password = sections(secrets).get(("smtp", wanted), {}).get("password")
+        if not password:
+            raise SystemExit("no password for target " + wanted)
+        if (t["username"] + password[0]).isascii():
+            s.login(t["username"], password[0])
+        else:
+            # smtplib only takes ASCII here
+            s.ehlo_or_helo_if_needed()
+            plain = base64.b64encode(("\0" + t["username"] + "\0" + password[0]).encode()).decode()
+            code, answer = s.docmd("AUTH", "PLAIN " + plain)
+            if code != 235:
+                raise smtplib.SMTPAuthenticationError(code, answer)
+    refused = s.send_message(m, sender, to)
+if refused:
+    raise SystemExit("refused: " + ", ".join(refused))
+' "$config" "$secrets" "$users" "${TO:-}"
 }
 
 # Mail to root. Proxmox passes it on to the notification targets set up there.
@@ -999,8 +1119,7 @@ tell_root() {
 # Without the way out over root: the test is meant to show whether the chosen way works
 test_mail() {
     conf_load
-    if [ "$VIA" = proxmox ] && can_notify; then set -- tell_proxmox info; else set -- tell_root; fi
-    "$@" "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
+    tell_as_set "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
 "This is a test mail from Proxmox Auto-Update on $NODE.
 
 If you can read it, reports about the runs and hints about new versions
@@ -1095,12 +1214,7 @@ report_send() {
         tail_lines="$tail_lines
 "
     fi
-    case $state,$(sed -n 2p "$STATE_DIR/last-run") in
-        ok,*)       severity=info ;;
-        *,Success*) severity=warning ;;
-        *)          severity=error ;;
-    esac
-    if ! tell "$severity" "$subject" "$(m \
+    if ! tell "$subject" "$(m \
 "Result:   $last
 Host:     $NODE
 Started:  $begin, took $minutes min" \
@@ -1375,7 +1489,8 @@ show_status() {
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
         NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)" \
         UPDATING "$updating" SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
-    if can_notify; then printf 'VIA=%s\n' "$VIA"; fi
+    printf '%s=%s\n' VIA "$VIA" TO "$TO"
+    mail_target '' 2>/dev/null | sed 's/^/TARGET=/'
     crontab_old | sed 's/^/OLDCRON=/'
     if has pct; then
         printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
@@ -1422,14 +1537,29 @@ request() {
             CT=$2 CT_LIST=${3#-} CT_NO_SNAP=$4
             if conf_save >&2; then echo OK; else fail "Selection not saved" "Auswahl nicht gespeichert"; fi ;;
         notify)
+            # The recipients are the fifth, "-" for those of the target
+            to=
+            if [ $# -eq 5 ]; then
+                if [ "$5" != - ]; then
+                    to_valid "$5" || { invalid; return 0; }
+                    to=$5
+                fi
+                set -- "$1" "$2" "$3" "$4"
+            fi
             case $#,${2:-},${3:-} in
                 3,always,yes|3,always,no|3,problems,yes|3,problems,no|3,never,yes|3,never,no) ;;
                 4,always,yes|4,always,no|4,problems,yes|4,problems,no|4,never,yes|4,never,no)
-                    case $4 in root) ;; proxmox) can_notify || { invalid; return 0; } ;; *) invalid; return 0 ;; esac ;;
+                    case $4 in
+                        root) ;;
+                        target:*)
+                            target_valid "${4#target:}" || { invalid; return 0; } ;;
+                        *) invalid; return 0 ;;
+                    esac ;;
                 *) invalid; return 0 ;;
             esac
             conf_load
             MAIL=$2 NEWS=$3 VIA=${4:-$VIA}
+            [ $# -eq 4 ] && TO=$to
             if conf_save >&2; then echo OK; else fail "Setting not saved" "Einstellung nicht gespeichert"; fi ;;
         testmail)
             if test_mail >&2; then echo OK; else fail "Mail not sent" "Mail nicht verschickt"; fi ;;
