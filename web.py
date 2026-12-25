@@ -476,7 +476,12 @@ def main_page(lang, s, st, message):
 <span>{t("Restart automatically if needed", "Automatisch neu starten, wenn es nötig ist")}<br>
 <span class="mut">{note}</span></span></label></fieldset>
 <button class="primary">{t("Save", "Speichern") if active else t("Switch schedule on", "Zeitplan einschalten")}</button>
-{cluster}</form>
+{cluster}
+<details><summary>{t("Where to find the schedule on the host", "Wo der Zeitplan auf dem Host steht")}</summary><p>{
+    t("It is a systemd timer, not a cron job. So it does not appear in crontab -l. On the host you can see it with:",
+      "Es ist ein systemd-Timer, kein Cronjob. Deshalb taucht er in crontab -l nicht auf. Auf dem Host siehst du ihn mit:")}</p>
+<pre>systemctl list-timers 'pve-auto-update*'</pre><p>{t("Log of the runs:", "Protokoll der Läufe:")}</p>
+<pre>journalctl -u pve-auto-update</pre></details></form>
 {containers_html(lang, csrf, st)}
 <form class="card" method="post" action="/news"><h2>{t("New versions of this tool", "Neue Versionen dieses Tools")}</h2>
 <input type="hidden" name="csrf" value="{e(csrf)}">

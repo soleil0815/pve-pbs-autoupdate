@@ -96,7 +96,10 @@ Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Command line
 
+The schedule is a **systemd timer, not a cron job**, so `crontab -l` does not show it.
+
 ```sh
+systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs

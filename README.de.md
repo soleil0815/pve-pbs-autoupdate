@@ -98,7 +98,10 @@ Sicherheitslücken bitte wie in [SECURITY.md](SECURITY.md) beschrieben melden.
 
 ## Kommandozeile
 
+Der Zeitplan ist ein **systemd-Timer, kein Cronjob**. In `crontab -l` taucht er deshalb nicht auf.
+
 ```sh
+systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe

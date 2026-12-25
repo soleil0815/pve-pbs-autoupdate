@@ -1086,13 +1086,19 @@ Days:      $(days_text "$DAYS")
 Time:      $TIME
 How often: $(rhythm_text "$RHYTHM")
 Restart:   $(yes_no "$RESTART") (only if needed)
-Next:      $next" \
+Next:      $next
+
+This is a systemd timer, not a cron job. To see it:
+systemctl list-timers 'pve-auto-update*'" \
 "Zeitplan:  aktiv
 Tage:      $(days_text "$DAYS")
 Uhrzeit:   $TIME
 Rhythmus:  $(rhythm_text "$RHYTHM")
 Neustart:  $(yes_no "$RESTART") (nur bei Bedarf)
-Nächster:  $next")"
+Nächster:  $next
+
+Das ist ein systemd-Timer, kein Cronjob. Anzeigen mit:
+systemctl list-timers 'pve-auto-update*'")"
 }
 
 menu_now() {
