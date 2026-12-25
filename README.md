@@ -79,6 +79,16 @@ no mail**, so this does not replace monitoring.
 Proxmox passes mails to root on to the notification targets you have set up. In the web interface you can choose to get
 reports only if there is something to do, or never, and send a test mail.
 
+**The test mail does not arrive?** Look at the notification matchers. Proxmox gives forwarded mails to root the type
+`system-mail` and the severity `unknown`. A matcher that only lets `warning` and `error` through therefore drops them.
+
+- Simplest: add the severity **`unknown`** to that matcher. You will not get more `info` messages because of this.
+- Or add a second matcher with a rule for the field `type` with the value `system-mail`, and select your target there.
+
+Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
+Proxmox VE and Backup Server each have their own notification settings. See the
+[Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
+
 ## LXC containers
 
 Off by default. You choose the containers one by one.

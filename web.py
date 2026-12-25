@@ -527,7 +527,13 @@ def main_page(lang, s, st, message):
     t("Looks on GitHub once a day, one mail per version. Nothing is installed by itself.",
       "Schaut einmal am Tag bei GitHub nach, eine Mail je Version. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
 <div class="row"><button class="primary">{t("Save", "Speichern")}</button>
-<button formaction="/testmail">{t("Send test mail", "Testmail schicken")}</button></div></form>
+<button formaction="/testmail">{t("Send test mail", "Testmail schicken")}</button></div>
+<details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{
+    t("Look at the notification matchers in Proxmox. Mails to root have the severity unknown. If a matcher only lets "
+      "warnings and errors through, add unknown there. Also check that root has a mail address.",
+      "Schau in Proxmox in die Matcher der Benachrichtigungen. Mails an root haben den Schweregrad unknown. Lässt ein "
+      "Matcher nur Warnungen und Fehler durch, wähle dort zusätzlich unknown aus. Prüfe auch, ob bei root eine "
+      "Mailadresse hinterlegt ist.")}</p></details></form>
 <section class="card"><h2>{t("Actions", "Aktionen")}</h2><div class="row">
 {button(csrf, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
 <form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>{off}</div>{start}
