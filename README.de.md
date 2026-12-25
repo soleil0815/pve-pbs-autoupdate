@@ -87,7 +87,8 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
 
 - **Keine eigenen Konten.** Die Anmeldung prüft die Proxmox-API auf demselben Host, auch mit TOTP und
   Wiederherstellungsschlüsseln. WebAuthn geht nicht. Rein kommt nur, wer das System ändern und neu starten darf
-  (`Sys.Modify` und `Sys.PowerMgmt` bei Proxmox VE, `Sys.PowerManagement` beim Backup Server).
+  (`Sys.Modify` und `Sys.PowerMgmt` bei Proxmox VE, `Sys.PowerManagement` beim Backup Server). Das wird bei jeder Anfrage neu geprüft. Für die
+  Container-Auswahl braucht es außerdem `VM.Audit`, `VM.Console` und `VM.Snapshot` auf `/vms`.
 - Der Webserver läuft **ohne Root-Rechte**. Er kann über einen lokalen Socket nur eine feste Liste geprüfter Befehle
   an den Root-Teil schicken.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und für die Installation.

@@ -15,6 +15,7 @@ import hmac
 import html
 import http.client
 import http.cookies
+import ipaddress
 import json
 import os
 import re
@@ -34,6 +35,9 @@ LANG_COOKIE = "__Host-pve-auto-update-lang"
 IDLE = 15 * 60            # signed out after this time without activity
 MAX_AGE = 60 * 60         # sign in again after this time at the latest
 MAX_BODY = 32768
+READ_TIME = 30            # a request must have arrived completely by then
+MAX_CONNECTIONS = 32
+MAX_PER_ADDRESS = 10
 MAX_FAILURES = 5          # per address within BLOCK_TIME
 BLOCK_TIME = 5 * 60
 SOURCE_URL = "https://github.com/soleil0815/pve-pbs-autoupdate"
@@ -72,6 +76,10 @@ class Problem(Exception):
         return pick(lang, self.en, self.de)
 
 
+class Denied(Problem):
+    """Proxmox refused the account or its ticket."""
+
+
 class SecondFactor(Exception):
     def __init__(self, ticket):
         super().__init__()
@@ -105,7 +113,7 @@ class Api:
             answer = conn.getresponse()
             content = answer.read(1 << 20)
             if answer.status in (401, 403):
-                raise Problem("Sign-in failed.", "Anmeldung fehlgeschlagen.")
+                raise Denied("Sign-in failed.", "Anmeldung fehlgeschlagen.")
             if answer.status != 200:
                 raise Problem(f"Proxmox answers with error {answer.status}.",
                               f"Proxmox antwortet mit Fehler {answer.status}.")
@@ -155,6 +163,13 @@ class Api:
         else:
             path = "/system"
             needed = {"Sys.Modify", "Sys.PowerManagement"}
+        return self.has(ticket, path, needed)
+
+    def containers_allowed(self, ticket):
+        """Updating containers means running commands in them as root."""
+        return self.pve and self.has(ticket, "/vms", {"VM.Audit", "VM.Console", "VM.Snapshot"})
+
+    def has(self, ticket, path, needed):
         data, _ = self.call("GET", "/access/permissions?path=" + quote(path, safe=""), ticket=ticket)
         # The value only says whether the privilege propagates. Being listed is what counts.
         rights = (data or {}).get(path) or {}
@@ -200,6 +215,17 @@ def status(lang):
     return st
 
 
+def source_of(address):
+    """The unit that is counted: an IPv6 host can change its address within its /64 at will."""
+    try:
+        ip = ipaddress.ip_address(address.split("%")[0])
+    except ValueError:
+        return address
+    if ip.version == 6 and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+
+
 # --- Sessions --------------------------------------------------------------------
 
 class Sessions:
@@ -240,6 +266,7 @@ class Sessions:
 
     def attempt(self, address):
         """Counts beforehand, so that parallel requests cannot get around the limit."""
+        address = source_of(address)
         with self.lock:
             self._clean()
             times = self.attempts.setdefault(address, [])
@@ -250,7 +277,7 @@ class Sessions:
 
     def success(self, address):
         with self.lock:
-            self.attempts.pop(address, None)
+            self.attempts.pop(source_of(address), None)
 
 
 # --- Pages -------------------------------------------------------------------
@@ -546,7 +573,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, ctx, api):
         self.ctx, self.api, self.sessions = ctx, api, Sessions()
-        self.slots = threading.BoundedSemaphore(32)
+        self.slots_lock = threading.Lock()
+        self.slots = {}      # source -> open connections
         try:
             self.address_family = socket.AF_INET6
             super().__init__(("::", port), Handler)
@@ -560,20 +588,33 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
     def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
+        source = source_of(client_address[0])
+        with self.slots_lock:
+            mine = self.slots.get(source, 0)
+            free = mine < MAX_PER_ADDRESS and sum(self.slots.values()) < MAX_CONNECTIONS
+            if free:
+                self.slots[source] = mine + 1
+        if not free:
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self.slots.release()
+            self.release(client_address)
             raise
+
+    def release(self, client_address):
+        source = source_of(client_address[0])
+        with self.slots_lock:
+            self.slots[source] -= 1
+            if not self.slots[source]:
+                del self.slots[source]
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.slots.release()
+            self.release(client_address)
 
     def handle_error(self, request, client_address):
         ex = sys.exc_info()[1]
@@ -593,10 +634,27 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         # TLS here in the thread of its own, otherwise one client blocks all others
         self.request.settimeout(15)
-        self.request = self.server.ctx.wrap_socket(self.request, server_side=True)
+        self.request = self.server.ctx.wrap_socket(self.request, server_side=True, do_handshake_on_connect=False)
+        # Whoever sends byte by byte must not be able to occupy a connection for good
+        self.deadline = threading.Timer(READ_TIME, self.expire)
+        self.deadline.daemon = True
+        self.deadline.start()
+        try:
+            self.request.do_handshake()
+        except BaseException:
+            self.deadline.cancel()
+            self.request.close()
+            raise
         super().setup()
 
+    def expire(self):
+        try:
+            self.request.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     def finish(self):
+        self.deadline.cancel()
         try:
             super().finish()
         finally:
@@ -647,7 +705,19 @@ class Handler(BaseHTTPRequestHandler):
     def cookie(value, age=MAX_AGE, name=COOKIE):
         return f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
 
+    def still_allowed(self, key, s):
+        """Asks Proxmox on every request: a disabled account or withdrawn rights apply at once."""
+        try:
+            if self.server.api.allowed(s["ticket"]):
+                return True
+        except Denied:
+            pass
+        self.server.sessions.drop(key)
+        log(f"Session ended, no longer allowed: {s['name']} from {self.address}")
+        return False
+
     def do_GET(self):
+        self.deadline.cancel()
         lang = self.lang
         url = urlsplit(self.path)
         if url.path not in ("/", "/log"):
@@ -655,15 +725,20 @@ class Handler(BaseHTTPRequestHandler):
         wish = parse_qs(url.query).get("lang", [""])[0]
         if wish in ("de", "en"):
             return self.home(self.cookie(wish, 365 * 86400, LANG_COOKIE))
-        s = self.server.sessions.get(self.read_cookie(COOKIE))
+        key = self.read_cookie(COOKIE)
+        s = self.server.sessions.get(key)
         if not s:
             return self.send(login_page(lang, self.server.api.realms()))
         if s["stage"] == "tfa":
             return self.send(tfa_page(lang, s["csrf"]))
         try:
+            if not self.still_allowed(key, s):
+                return self.home(self.cookie("", 0))
             if url.path == "/log":
                 return self.send(log_page(lang, s, command(lang, "log")))
             st = status(lang)
+            if "CT" in st and not self.server.api.containers_allowed(s["ticket"]):
+                del st["CT"]
         except Problem as ex:
             return self.send(page(lang, pick(lang, "Error", "Fehler"),
                                   header_html(lang, s) + message_html(False, ex.text(lang))), 503)
@@ -683,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= MAX_BODY or (origin and origin != "https://" + self.headers.get("Host", "")):
             return self.send(simple_page(lang, *refused), 400)
         fields = parse_qs(self.rfile.read(length).decode("utf-8", "replace"), keep_blank_values=True)
+        self.deadline.cancel()
         path = urlsplit(self.path).path
         if path == "/login":
             return self.sign_in(lang, fields)
@@ -700,6 +776,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.second_factor(lang, key, s, fields) if path == "/tfa" else self.home()
 
         try:
+            if not self.still_allowed(key, s):
+                return self.home(self.cookie("", 0))
             if path == "/check":
                 return self.send(check_page(lang, s, command(lang, "check")))
             if path == "/uninstall":
@@ -712,6 +790,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/set":
                 action = self.schedule(fields), "Schedule saved.", "Zeitplan gespeichert."
             elif path == "/containers":
+                if not self.server.api.containers_allowed(s["ticket"]):
+                    raise Problem("This account may not manage containers.", "Dieses Konto darf keine Container verwalten.")
                 action = self.containers(fields), "Container selection saved.", "Container-Auswahl gespeichert."
             elif path == "/news":
                 action = f"news {'yes' if 'news' in fields else 'no'}", "Setting saved.", "Einstellung gespeichert."
@@ -782,7 +862,8 @@ class Handler(BaseHTTPRequestHandler):
                           "Dieses Konto darf das System nicht ändern und neu starten.")
         self.server.sessions.success(self.address)
         log(f"Signed in: {account} from {self.address}")
-        self.home(self.cookie(self.server.sessions.new(stage="ok", name=account)))
+        self.server.sessions.drop(self.read_cookie(COOKIE))
+        self.home(self.cookie(self.server.sessions.new(stage="ok", name=account, ticket=ticket)))
 
 
 def main():

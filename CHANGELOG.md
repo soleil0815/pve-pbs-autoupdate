@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1 – 2026-12-25
+
+Changes from a first security review by Claude, the AI that also wrote the code. It is not an independent audit.
+
+- **Installer:** the command from the README could take the program files from the current folder instead of GitHub. In a
+  folder that others can write to, foreign code could have been installed as root. Files next to `install.sh` are now
+  only used when `install.sh` itself is started from there.
+- **Rights are checked on every request.** A disabled account or withdrawn rights used to take effect only when the
+  session ended, after an hour at the latest.
+- **Containers** can only be seen and selected by accounts that also have rights on the guests (`VM.Audit`, `VM.Console`
+  and `VM.Snapshot` on `/vms`).
+- **Runs could be blocked** by any local user, or by a left-over process that had inherited the lock. A process with a
+  made-up name could hold up the restart.
+- **Sign-in limit:** all addresses of an IPv6 network (/64) now count as one.
+- **Connections:** a request has to arrive within 30 seconds, and one address can hold at most 10 connections.
+- The backup of the crontab is only readable by root.
+- Tests for most of this in `tests/`, run with stand-ins for the Proxmox commands.
+
 ## 0.2.0 – 2026-12-25
 
 - **English and German:** web interface, text menu, log and installer. The web interface follows the browser and can be
