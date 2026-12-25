@@ -85,10 +85,18 @@ du Berichte auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten 
 von Proxmox den Typ `system-mail` und den Schweregrad `unknown`. Ein Matcher, der nur `warning` und `error` durchlässt,
 hält sie deshalb zurück.
 
-- Am einfachsten: In diesem Matcher zusätzlich den Schweregrad **`unknown`** auswählen. Mehr `info`-Meldungen bekommst
-  du dadurch nicht.
-- Oder einen zweiten Matcher anlegen, mit einer Regel für das Feld `type` mit dem Wert `system-mail`, und dort dein Ziel
-  auswählen.
+So lässt du sie durch, eins von beidem reicht:
+
+- **Eine Regel dazunehmen:** Oben im Filter *Mindestens eine Unterregel trifft zu* einstellen und mit dem Plus eine Regel
+  vom Typ *Feldwert* anlegen, Feld *Benachrichtigungstyp* (`type`), Wert `system-mail`. Bleibt oben eingestellt, dass
+  alle Regeln zutreffen müssen, kommt nichts durch, denn dann müsste eine Mail beides erfüllen.
+- **Den Schweregrad `unknown`** in der vorhandenen Regel zusätzlich auswählen.
+
+In beiden Fällen kommen alle Mails durch, die auf dem Host an root gehen, also zum Beispiel auch Ausgaben von Cronjobs.
+Mehr `info`-Meldungen bekommst du nicht.
+
+<img src=".github/readme/matcher-de.png" alt="Benachrichtigungs-Matcher in Proxmox: Mindestens eine Unterregel trifft zu, Schweregrad warning oder error, Feld type ist system-mail" width="80%"><br>
+<sub>So sieht ein passender Matcher aus</sub>
 
 Prüfe außerdem, ob bei root eine Mailadresse hinterlegt ist (*Berechtigungen → Benutzer* oder *Zugriffskontrolle*), falls
 dein Ziel an `root@pam` schickt. Proxmox VE und Backup Server haben jeweils eigene Einstellungen. Mehr dazu in der

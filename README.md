@@ -82,8 +82,18 @@ reports only if there is something to do, or never, and send a test mail.
 **The test mail does not arrive?** Look at the notification matchers. Proxmox gives forwarded mails to root the type
 `system-mail` and the severity `unknown`. A matcher that only lets `warning` and `error` through therefore drops them.
 
-- Simplest: add the severity **`unknown`** to that matcher. You will not get more `info` messages because of this.
-- Or add a second matcher with a rule for the field `type` with the value `system-mail`, and select your target there.
+There are two ways to let them through:
+
+- **Add a rule:** set the top of the filter to *at least one rule matches*, then add a rule of the type *match field* with
+  the field `type` and the value `system-mail`. If the top stays at *all rules match*, nothing gets through, because
+  then a mail would need both.
+- **Add the severity `unknown`** to the existing severity rule.
+
+Either way, all mails to root on this host get through, for example output of cron jobs as well, but no more `info`
+messages than before.
+
+<img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
+<sub>Example of such a matcher (German interface)</sub>
 
 Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
 Proxmox VE and Backup Server each have their own notification settings. See the
