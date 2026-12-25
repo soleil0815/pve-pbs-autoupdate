@@ -37,8 +37,13 @@ download() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-here=$(dirname -- "$0")
-if [ -f "$here/pve-auto-update.sh" ] && [ -f "$here/web.py" ]; then
+# Only take files from the folder when install.sh itself was started from there.
+# With sh -c "$(curl …)" the current folder could belong to somebody else.
+here=
+case $0 in
+    install.sh|*/install.sh) here=$(dirname -- "$0") ;;
+esac
+if [ -n "$here" ] && [ -f "$here/pve-auto-update.sh" ] && [ -f "$here/web.py" ]; then
     cp -- "$here/pve-auto-update.sh" "$here/web.py" "$tmp/"
 else
     for file in pve-auto-update.sh web.py; do

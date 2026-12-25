@@ -22,7 +22,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.2.0
+VERSION=0.2.1
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -122,7 +122,8 @@ cluster_ok() {
 
 tasks_ok() {
     # Open consoles do not count, backups, migrations and so on do
-    running=$(pgrep -af '^task UPID:' |
+    # Only root: a process inside a container must not be able to hold up the restart
+    running=$(pgrep -u root -af '^task UPID:' |
         grep -Ev ':(vncproxy|vncshell|termproxy|spiceproxy|spiceshell):')
     if [ -n "$running" ]; then
         because "Proxmox tasks are still running (backup, migration or similar)" \
@@ -714,7 +715,7 @@ upgrade_lines() {
 
 crontab_disable() {
     backup=/root/crontab-backup-$(date +%Y%m%d-%H%M%S)
-    crontab -l >"$backup" || return 1
+    (umask 077 && crontab -l >"$backup") || return 1
     while IFS= read -r line || [ -n "$line" ]; do
         if is_upgrade_line "$line"; then
             printf '#%s\n' "$line"
@@ -1187,8 +1188,14 @@ case $mode in
                      m "Completely removed." "Vollständig entfernt."; exit ;;
 esac
 
-# Never run twice at the same time
+# Never run twice at the same time. Only root may open the file, otherwise any
+# local user could hold the lock. 9>&- below: child processes must not inherit
+# it, a daemon restarted by an update would keep it for good.
+old_umask=$(umask)
+umask 077
 exec 9>/run/pve-auto-update.lock
+umask "$old_umask"
+chmod 600 /run/pve-auto-update.lock
 flock -n 9 || { log "[ERROR]" "Already running." "Läuft bereits."; exit 1; }
 
 # Remembers the result for the web interface: time, English, German
@@ -1201,8 +1208,8 @@ conf_load
 CT_RESULT_EN='' CT_RESULT_DE=''
 # Containers first: if the host restarts afterwards, they run with their new
 # libraries right away. Without a complete cluster nothing happens at all.
-if cluster_ok; then ct_update_all; fi
-if ! update_host; then
+if cluster_ok; then ct_update_all 9>&-; fi
+if ! update_host 9>&-; then
     result "Update failed, see the log" "Fehler beim Update, siehe Protokoll"
     exit 1
 fi
@@ -1215,7 +1222,7 @@ elif [ "$RESTART" = no ]; then
     result "Successful, restart still pending" "Erfolgreich, Neustart steht noch aus"
 else
     result "Successful, restarting" "Erfolgreich, Neustart eingeleitet"
-    restart_host
+    restart_host 9>&-
     rc=$?
     [ "$rc" -eq 75 ] && result "Successful, restart postponed: $REASON_EN" "Erfolgreich, Neustart verschoben: $REASON_DE"
     [ "$rc" -eq 1 ] && result "Restart failed, see the log" "Neustart fehlgeschlagen, siehe Protokoll"

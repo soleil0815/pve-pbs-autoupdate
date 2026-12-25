@@ -85,7 +85,8 @@ Off by default. You choose the containers one by one.
 
 - **No separate accounts.** Sign-in is checked by the Proxmox API on the same host, including TOTP and recovery
   keys. WebAuthn is not supported. Only accounts that may modify and restart the system get in (`Sys.Modify` plus
-  `Sys.PowerMgmt` on Proxmox VE or `Sys.PowerManagement` on Backup Server).
+  `Sys.PowerMgmt` on Proxmox VE or `Sys.PowerManagement` on Backup Server). This is checked again on every request. Selecting
+  containers also needs `VM.Audit`, `VM.Console` and `VM.Snapshot` on `/vms`.
 - The web server runs **without root rights**. It can only send a fixed list of validated commands to the root part
   through a local socket.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install the tool.
