@@ -1,0 +1,59 @@
+# Tests every pull request. After a merge into main, creates tag and release as
+# soon as VERSION in pve-auto-update.sh is a new one. The text comes from CHANGELOG.md.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and changelog belong together
+        run: .github/scripts/release-notes.sh
+      - name: Shell syntax and ShellCheck
+        run: |
+          sh -n install.sh
+          sh -n pve-auto-update.sh
+          shellcheck -s sh -S warning install.sh pve-auto-update.sh tests/test_scripts.sh .github/scripts/release-notes.sh
+      - name: Web interface
+        run: python3 -m unittest discover tests
+      - name: Scripts
+        run: sudo sh tests/test_scripts.sh
+
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and release, if the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(.github/scripts/release-notes.sh)
+          # Asks for the list, so that a failed request is an error and not "does not exist"
+          known=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          if printf '%s\n' "$known" | grep -Fqx "v$version"; then
+            echo "v$version already exists, nothing to do."
+            exit 0
+          fi
+          .github/scripts/release-notes.sh notes >"$RUNNER_TEMP/notes.md"
+          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "pve-pbs-autoupdate v$version" --notes-file "$RUNNER_TEMP/notes.md"
