@@ -70,6 +70,35 @@ A failed update never leads to a restart. A pinned kernel (`proxmox-boot-tool ke
 
 Guests that are not moved by HA are shut down with the host. In a cluster, set the HA shutdown policy to `migrate`.
 
+## Reports
+
+After every run, root gets a mail: the result, which packages were updated on the host and in each container, what was
+skipped and what went wrong. If the host restarts, the mail is sent once it is back. **If it does not come back, there is
+no mail**, so this does not replace monitoring.
+
+Proxmox passes mails to root on to the notification targets you have set up. In the web interface you can choose to get
+reports only if there is something to do, or never, and send a test mail.
+
+**The test mail does not arrive?** Look at the notification matchers. Proxmox gives forwarded mails to root the type
+`system-mail` and the severity `unknown`. A matcher that only lets `warning` and `error` through therefore drops them.
+
+There are two ways to let them through:
+
+- **Add a rule:** set the top of the filter to *at least one rule matches*, then add a rule of the type *match field* with
+  the field `type` and the value `system-mail`. If the top stays at *all rules match*, nothing gets through, because
+  then a mail would need both.
+- **Add the severity `unknown`** to the existing severity rule.
+
+Either way, all mails to root on this host get through, for example output of cron jobs as well, but no more `info`
+messages than before.
+
+<img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
+<sub>Example of such a matcher (German interface)</sub>
+
+Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
+Proxmox VE and Backup Server each have their own notification settings. See the
+[Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
+
 ## LXC containers
 
 Off by default. You choose the containers one by one.
@@ -102,6 +131,7 @@ The schedule is a **systemd timer, not a cron job**, so `crontab -l` does not sh
 ```sh
 systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
+pve-auto-update.sh --test-mail    # send a test mail to root
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
 ```

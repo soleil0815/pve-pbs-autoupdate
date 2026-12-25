@@ -95,6 +95,12 @@ class Input(unittest.TestCase):
         self.assertEqual(web.Handler.containers({"on": ["1"], "ct": ["101", "1;id", "102\n", "103"]}),
                          "containers yes 101,103 no")
 
+    def test_notify(self):
+        self.assertEqual(web.Handler.notify({"mail": ["problems"], "news": ["yes"]}), "notify problems yes")
+        for bad in ({}, {"mail": ["x"]}, {"mail": ["never no"]}):
+            with self.assertRaises(web.Problem):
+                web.Handler.notify(bad)
+
     def test_log_lines_cannot_be_forged(self):
         with mock.patch("builtins.print") as p:
             web.log("a\nb\x1b[31m")
