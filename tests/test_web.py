@@ -106,6 +106,47 @@ class Input(unittest.TestCase):
             web.log("a\nb\x1b[31m")
         self.assertEqual(p.call_args.args[0], "a?b?[31m")
 
+    def test_older_version(self):
+        self.assertTrue(web.older("0.9.0", "0.10.0"))
+        self.assertFalse(web.older("0.5.0", "0.5.0"))
+        self.assertFalse(web.older("", "0.5.0"))
+
+    def test_nodes_are_escaped_and_forms_name_their_node(self):
+        bad = "<script>x</script>"
+        s = {"csrf": "x", "name": "root@pam"}
+        st = {"OLDCRON": [], "CTDATA": [], "NODE": "pve2", "CT": "no"}
+        nodes = [{"HOST": "pve1", "STATE": "ok", "VERSION": "0.5.0"},
+                 {"HOST": bad, "STATE": "ok", "VERSION": bad, "LAST": "1 " + bad, "SELFUPDATE": bad, "ACTIVE": "yes", "NEXT": bad},
+                 {"HOST": bad, "STATE": "missing"}, {"HOST": "pve4", "STATE": bad}]
+        for lang in ("en", "de"):
+            html = web.main_page(lang, s, st, "", nodes, "pve2")
+            self.assertNotIn("<script", html)
+            for form in html.split("<form")[1:]:
+                form = form.split("</form>")[0]
+                if not any(x in form for x in ('"/logout"', '"/push"', '"/rollout"', '"/spread"')):
+                    self.assertIn('name="node" value="pve2"', form)
+
+    def test_rights_on_the_other_node_count(self):
+        asked = []
+
+        class Fake:
+            pve = True
+
+            def allowed(self, ticket, node=""):
+                asked.append(node)
+                return node == "pve2"
+
+        h = web.Handler.__new__(web.Handler)
+        h.server = type("S", (), {"api": Fake()})()
+        s = {"ticket": "t"}
+        self.assertEqual(h.chosen_node(s, {}), "")
+        self.assertEqual(h.chosen_node(s, {"node": [web.THIS_NODE]}), "")
+        self.assertEqual(h.chosen_node(s, {"node": ["pve2"]}), "pve2")
+        for node in ("pve3", "-x", "a b", "a;id", "../x", "pve2\n"):
+            with self.assertRaises(web.Problem):
+                h.chosen_node(s, {"node": [node]})
+        self.assertEqual(asked, ["pve2", "pve3"])
+
     def test_output_is_escaped(self):
         bad = "<script>"
         s = {"csrf": "x", "name": bad}

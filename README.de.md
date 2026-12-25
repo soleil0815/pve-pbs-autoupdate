@@ -41,16 +41,37 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupd
 Danach `https://<host>:8016` öffnen und mit dem Proxmox-Konto anmelden. Geplant ist erst etwas, wenn du den Zeitplan
 einschaltest. Ist die Proxmox-Firewall aktiv, gib Port 8016 für dein Admin-Netz frei.
 
-Im Cluster gehört das Tool auf **jeden** Knoten. Jeder Knoten hat seinen eigenen Zeitplan.
+Im Cluster reicht für den Anfang ein Knoten, siehe [Cluster](#cluster).
 
 ### Das Tool aktualisieren
 
 Es aktualisiert sich nie von selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einem neuen Release. Gibt
 es eins, bekommt root **eine** Mail, und die Weboberfläche zeigt einen Knopf zum Aktualisieren. Du kannst auch sofort nach
 einer neuen Version suchen. Die Einstellungen bleiben, und startet die neue Weboberfläche nicht, kommt die alte Version
-zurück. Den Installationsbefehl noch einmal auszuführen geht genauso. Im Cluster gehört das Update auf jeden Knoten.
+zurück. Den Installationsbefehl noch einmal auszuführen geht genauso. Im Cluster aktualisiert der Knopf alle Knoten.
 
 Die tägliche Suche lässt sich in der Weboberfläche abschalten.
+
+## Cluster
+
+<img src=".github/readme/cluster-de.png" width="560" alt="Alle Knoten eines Clusters mit nächstem Update und Version">
+
+Installiere das Tool auf einem Knoten und melde dich dort an. Die Seite zeigt alle Knoten des Clusters und installiert das
+Tool mit einem Klick auf den anderen. Kommt später ein Knoten zum Cluster dazu, taucht er dort ebenfalls auf. Jeder Knoten
+zeigt diese Seite, es ist also egal, welchen du öffnest.
+
+Jeder Knoten hat seinen eigenen Zeitplan. Zum Ändern wählst du den Knoten in der Liste aus.
+
+> [!TIP]
+> **Stell für jeden Knoten eine andere Zeit ein**, zum Beispiel 3:00, 4:30 und 6:00 Uhr, oder verschiedene Tage. Neu
+> startet zwar ohnehin immer nur ein Knoten, aber so trifft ein fehlerhaftes Paket nicht alle zugleich, und kein Knoten
+> muss auf einen anderen warten.
+
+Beim Aktualisieren des Tools kommt zuerst der Knoten dran, auf dem du bist, dann nacheinander die anderen. Klappt es bei
+einem nicht, kehrt er zu seiner alten Version zurück, und die übrigen bleiben, wie sie sind.
+
+Die Knoten nutzen den SSH-Zugang für root, den Proxmox selbst zwischen ihnen einrichtet. Backup Server kennen keinen
+Cluster, dort hat jeder seine eigene Seite.
 
 ## Was bei einem Lauf passiert
 
@@ -125,6 +146,9 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   Container-Auswahl braucht es außerdem `VM.Audit`, `VM.Console` und `VM.Snapshot` auf `/vms`.
 - Der Webserver läuft **ohne Root-Rechte**. Er kann über einen lokalen Socket nur eine feste Liste geprüfter Befehle
   an den Root-Teil schicken.
+- Im Cluster reicht der Root-Teil diese Befehle über den SSH-Zugang von Proxmox an die anderen Knoten weiter, und jeder
+  Knoten prüft sie noch einmal. Das Konto braucht für jeden Knoten die Rechte auf diesem Knoten. Das heißt aber auch: Wer
+  den Webserver auf einem Knoten übernimmt, kann diese Befehle an alle Knoten schicken.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
   Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
@@ -140,6 +164,7 @@ Der Zeitplan ist ein **systemd-Timer, kein Cronjob**. In `crontab -l` taucht er 
 systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
 pve-auto-update.sh --self-update  # dieses Tool auf das neueste Release bringen
+pve-auto-update.sh --update-all   # dasselbe, danach die anderen Knoten im Cluster
 pve-auto-update.sh --test-mail    # Testmail an root schicken
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe

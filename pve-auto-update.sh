@@ -11,11 +11,16 @@
 #   pve-auto-update.sh --news           look for a new version, tell root once (timer)
 #   pve-auto-update.sh --test-mail      send a test mail to root
 #   pve-auto-update.sh --self-update    install the newest version of this tool
+#   pve-auto-update.sh --update-all     the same, then bring the other cluster nodes up to date
+#   pve-auto-update.sh --spread         bring the other cluster nodes to the version of this one
+#   pve-auto-update.sh --spread all     the same, and install it where it is missing
+#   pve-auto-update.sh --push NODE      install this version on another cluster node
+#   pve-auto-update.sh --take-over DIR  install the files in DIR (called by --push over SSH)
 #   pve-auto-update.sh --install        create the services and the web interface
 #   pve-auto-update.sh --uninstall      remove everything
 #   pve-auto-update.sh --request        one command from the web interface (socket)
 #
-# Web interface: https://<host>:8016. In a cluster, install it on every node.
+# Web interface: https://<host>:8016. In a cluster, one node shows and changes all of them.
 # Log: journalctl -u pve-auto-update.service
 #
 # Exit codes: 0 = ok, 1 = error, 2 = wrong usage, 75 = restart postponed
@@ -24,7 +29,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.4.0
+VERSION=0.5.0
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -59,6 +64,7 @@ WEB=/usr/local/lib/pve-auto-update/web.py
 WEB_USER=pve-auto-update
 WEB_PORT=8016
 REPO=soleil0815/pve-pbs-autoupdate
+MEMBERS=/etc/pve/.members
 OLD_CRON=/etc/cron.d/pve-auto-update       # from a version before the first release
 
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -691,10 +697,11 @@ uninstall() {
 # Prints the newer version, if one is known
 new_version() {
     known=$(cat "$STATE_DIR/newest" 2>/dev/null)
-    [ -n "$known" ] && [ "$known" != "$VERSION" ] &&
-        [ "$(printf '%s\n' "$VERSION" "$known" | sort -V | tail -n 1)" = "$known" ] &&
-        printf '%s\n' "$known"
+    [ -n "$known" ] && is_newer "$known" "$VERSION" && printf '%s\n' "$known"
 }
+
+# is_newer A B - is version A newer than B?
+is_newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
 
 # fetch URL FILE
 fetch() {
@@ -743,30 +750,166 @@ self_update() {
     cp "$SELF" "$work/old/pve-auto-update.sh" && cp "$WEB" "$work/old/web.py" || return 1
 
     log "[INFO]" "Updating the tool from $VERSION to $target." "Aktualisiere das Tool von $VERSION auf $target."
-    if sh "$work/new/install.sh"; then
-        # The service restarts itself after a crash, so ask the port and not systemd.
-        # Three times, because a busy host may need longer.
-        for _ in 1 2 3; do
-            sleep "$SETTLE"
-            if python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)' \
-                "$WEB_PORT" 2>/dev/null; then
-                log "[INFO]" "Version $target is running." "Version $target läuft."
-                return 0
-            fi
-        done
+    if sh "$work/new/install.sh" && web_answers; then
+        log "[INFO]" "Version $target is running." "Version $target läuft."
+        return 0
     fi
-    install -m 644 "$work/old/web.py" "$WEB"
-    install -m 755 "$work/old/pve-auto-update.sh" "$SELF"
-    "$SELF" --install
+    put_back "$work/old"
     self_update_failed "Version $target does not start, $VERSION is back in place" \
         "Version $target startet nicht, $VERSION ist wieder drauf"
     return 1
+}
+
+# Does the web interface run? The service restarts itself after a crash, so ask the
+# port and not systemd. Three times, because a busy host may need longer.
+web_answers() {
+    for _ in 1 2 3; do
+        sleep "$SETTLE"
+        python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)' \
+            "$WEB_PORT" 2>/dev/null && return 0
+    done
+    return 1
+}
+
+# put_back DIR - goes back to the version saved there
+put_back() {
+    install -m 644 "$1/web.py" "$WEB"
+    install -m 755 "$1/pve-auto-update.sh" "$SELF"
+    "$SELF" --install
 }
 
 self_update_failed() {
     log "[ERROR]" "$1." "$2."
     mkdir -p "$STATE_DIR" && printf '%s\n' "$1" "$2" >"$STATE_DIR/self-update"
 }
+
+# --- Other nodes of the cluster ------------------------------------------------
+# Proxmox lets root of every cluster node sign in to the others with SSH. That is
+# used here with the same options as Proxmox itself. Nothing else is opened.
+
+node_valid() { case $1 in ''|-*|*[!A-Za-z0-9-]*) return 1 ;; esac; }
+
+# Prints "name online address" for each node except this one
+other_nodes() {
+    is_cluster || return 0
+    python3 -I -c '
+import ipaddress, json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+for name, n in sorted(d["nodelist"].items()):
+    if name != d["nodename"]:
+        print(name, 1 if n.get("online") else 0, ipaddress.ip_address(n["ip"]) if n.get("ip") else "-")
+' "$MEMBERS"
+}
+
+# on_node NAME COMMAND - runs a command as root on another node of this cluster
+on_node() {
+    there=$(other_nodes | awk -v n="$1" '$1 == n && $2 == 1 && $3 != "-" { print $3 }')
+    [ -n "$there" ] || return 255
+    # The host key that Proxmox keeps for the node, if there is one
+    if [ -f "/etc/pve/nodes/$1/ssh_known_hosts" ]; then
+        set -- "$1" "$2" -o "UserKnownHostsFile=/etc/pve/nodes/$1/ssh_known_hosts" -o GlobalKnownHostsFile=none
+    fi
+    alias_name=$1 remote_command=$2
+    shift 2
+    timeout "${NODE_TIME:-280}" ssh -e none -o BatchMode=yes -o ConnectTimeout=5 \
+        -o "HostKeyAlias=$alias_name" "$@" "root@$there" "$remote_command"
+}
+
+# The state of the other nodes, asked all at the same time
+overview() {
+    nodes=$(mktemp -d) || return 1
+    trap 'rm -rf "$nodes"' EXIT
+    other_nodes >"$nodes/.list"
+    NODE_TIME=20
+    while read -r name online _; do
+        node_valid "$name" || continue
+        {
+            echo "HOST=$name"
+            if [ "$online" != 1 ]; then
+                echo STATE=offline
+            else
+                answer=$(echo "$L status" | on_node "$name" "$SELF --request" 2>/dev/null); rc=$?
+                case $rc,$answer in
+                    *,OK*)
+                        echo STATE=ok
+                        printf '%s\n' "$answer" | grep -E '^(VERSION|ACTIVE|NEXT|RUNNING|LAST|SELFUPDATE)=' ;;
+                    127,*) echo STATE=missing ;;
+                    *)     echo STATE=unreachable ;;
+                esac
+            fi
+        } >"$nodes/$name" &
+    done <"$nodes/.list"
+    wait
+    cat "$nodes"/* 2>/dev/null
+}
+
+# Installs this version on another node, which goes back by itself if it does not work
+push() {
+    log "[INFO]" "Installing version $VERSION on $1." "Installiere Version $VERSION auf $1."
+    # shellcheck disable=SC2016
+    tar -cf - -C "${SELF%/*}" "${SELF##*/}" -C "${WEB%/*}" "${WEB##*/}" | on_node "$1" '
+        d=$(mktemp -d) || exit 1
+        tar -xf - --no-same-owner -C "$d" && sh "$d/pve-auto-update.sh" --take-over "$d"; rc=$?
+        rm -rf "$d"; exit "$rc"'
+}
+
+push_one() {
+    node_valid "$1" || return 2
+    rm -f "$STATE_DIR/self-update"
+    push "$1" && return 0
+    self_update_failed "$1 was not updated" "$1 wurde nicht aktualisiert"
+    return 1
+}
+
+# Brings the nodes that have an older version to this one, one after the other. Does
+# not touch nodes without the tool, unless "all" is given. After a failure the rest
+# stays as it is.
+spread() {
+    rm -f "$STATE_DIR/self-update"
+    missed=
+    for name in $(other_nodes | awk '$2 == 1 { print $1 }'); do
+        node_valid "$name" || continue
+        theirs=$(on_node "$name" "[ ! -f $SELF ] || sed -n 's/^VERSION=//p' $SELF" </dev/null) || {
+            missed="$missed $name"
+            continue
+        }
+        if [ -z "$theirs" ]; then [ "$1" = all ] || continue
+        else is_newer "$VERSION" "$theirs" || continue; fi
+        push "$name"; rc=$?
+        [ "$rc" -eq 0 ] && continue
+        missed="$missed $name"
+        [ "$rc" -eq 75 ] || break    # 75: an update is running there
+    done
+    [ -z "$missed" ] && return 0
+    self_update_failed "Not updated:$missed" "Nicht aktualisiert:$missed"
+    return 1
+}
+
+# The receiving side of push: this file and web.py are in DIR
+take_over() {
+    [ -f "$1/pve-auto-update.sh" ] && [ -f "$1/web.py" ] && mkdir "$1/old" || return 2
+    if update_running; then
+        log "[WARN]" "An update is running." "Es läuft gerade ein Update."
+        return 75
+    fi
+    if [ -f "$SELF" ] && [ -f "$WEB" ]; then
+        cp "$SELF" "$1/old/pve-auto-update.sh" && cp "$WEB" "$1/old/web.py" || return 1
+    fi
+    install -d -m 755 "${WEB%/*}" && install -m 644 "$1/web.py" "$WEB" &&
+        install -m 755 "$1/pve-auto-update.sh" "$SELF" &&
+        "$SELF" --install && web_answers && return 0
+    if [ -f "$1/old/web.py" ]; then
+        put_back "$1/old"
+        self_update_failed "Version $VERSION does not start, the old one is back in place" \
+            "Version $VERSION startet nicht, die alte ist wieder drauf"
+    else
+        "$SELF" --uninstall
+    fi
+    return 1
+}
+
+# --- News and mail -------------------------------------------------------------
 
 # Once a day: looks for a new version and tells root once
 news() {
@@ -1176,12 +1319,13 @@ show_status() {
     fi
     busy=no; update_running && busy=yes
     cluster=no; is_cluster && cluster=yes
+    updating=no; systemctl is-active --quiet pve-auto-update-self.service && updating=yes
     last="$(sed -n 1p "$STATE_DIR/last-run" 2>/dev/null) $(sed -n "$(m 2 3)p" "$STATE_DIR/last-run" 2>/dev/null)"
     printf '%s=%s\n' VERSION "$VERSION" NODE "$NODE" TYPE "$(host_type)" ACTIVE "$active" NEXT "$next" \
         DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
         NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)" \
-        SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
+        UPDATING "$updating" SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
     crontab_old | sed 's/^/OLDCRON=/'
     if has pct; then
         printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
@@ -1191,6 +1335,13 @@ show_status() {
 
 fail() { printf 'ERROR %s\n' "$(m "$1" "$2")"; }
 invalid() { fail "Invalid input" "Ungültige Eingabe"; }
+
+# As a unit of its own, because the web interface is restarted. The fixed name keeps
+# a second one from starting.
+self_unit() {
+    if systemd-run --quiet --collect --unit=pve-auto-update-self "$SELF" "$@" >&2; then echo OK
+    else fail "Update not started" "Update nicht gestartet"; fi
+}
 
 request() {
     IFS= read -r line || return 1
@@ -1243,11 +1394,28 @@ request() {
             if ! look_for_version; then fail "GitHub cannot be reached" "GitHub ist nicht erreichbar"
             else echo OK; new_version; fi ;;
         selfupdate)
-            # As a unit of its own, because the web interface is restarted. The fixed name
-            # keeps a second one from starting.
             if update_running; then fail "An update is running" "Es läuft gerade ein Update"
-            elif systemd-run --quiet --collect --unit=pve-auto-update-self "$SELF" --self-update >&2; then echo OK
-            else fail "Update not started" "Update nicht gestartet"; fi ;;
+            else self_unit --update-all; fi ;;
+        overview) echo OK; overview ;;
+        spread)   self_unit --spread ;;
+        rollout)  self_unit --spread all ;;
+        push)
+            if [ $# -ne 2 ] || ! node_valid "$2"; then invalid; else self_unit --push "$2"; fi ;;
+        on)
+            # The other node gets the same line and checks it again itself
+            if [ $# -lt 3 ] || ! node_valid "$2"; then invalid; return 0; fi
+            case $3 in
+                status|check|log|set|containers|notify|testmail|off|start|oldcron|uninstall) ;;
+                *) invalid; return 0 ;;
+            esac
+            other=$2; shift 2
+            answer=$(printf '%s %s\n' "$L" "$*" | on_node "$other" "$SELF --request"); rc=$?
+            case $answer in
+                OK*|ERROR\ *) printf '%s\n' "$answer" ;;
+                *)
+                    if [ "$rc" -eq 127 ]; then fail "The tool is not installed on $other" "Auf $other ist das Tool nicht installiert"
+                    else fail "$other cannot be reached" "$other ist nicht erreichbar"; fi ;;
+            esac ;;
         uninstall)
             # As a unit of its own, because the web interface is stopped as well
             if update_running; then fail "An update is running" "Es läuft gerade ein Update"
@@ -1452,7 +1620,7 @@ fi
 
 # The German options are those of version 0.1.0
 case $mode in
-    --menu|--run|--check|--after-restart|--news|--test-mail|--self-update|--install|--uninstall|--request) ;;
+    --menu|--run|--check|--after-restart|--news|--test-mail|--self-update|--update-all|--spread|--push|--take-over|--install|--uninstall|--request) ;;
     --lauf)          mode=--run ;;
     --pruefen)       mode=--check ;;
     --nach-neustart) mode=--after-restart ;;
@@ -1470,6 +1638,10 @@ case $mode in
     --news)          news; exit ;;
     --test-mail)     test_mail; exit ;;
     --self-update)   self_update; exit ;;
+    --update-all)    "$SELF" --self-update || exit; exec "$SELF" --spread ;;
+    --spread)        spread "${2:-}"; exit ;;
+    --push)          push_one "${2:-}"; exit ;;
+    --take-over)     take_over "${2:-}"; exit ;;
     --install)       install_all; exit ;;
     --request)       request; exit ;;
     --uninstall)     uninstall || { echo "$(reason)." >&2; exit 1; }

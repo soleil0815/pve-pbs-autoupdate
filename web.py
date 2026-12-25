@@ -29,6 +29,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
+THIS_NODE = socket.gethostname().split(".")[0]
 SOCKET = "/run/pve-auto-update.sock"
 COOKIE = "__Host-pve-auto-update"
 LANG_COOKIE = "__Host-pve-auto-update-lang"
@@ -159,9 +160,10 @@ class Api:
         # The user name in the answer counts, not the one that was typed
         return ticket, answer.get("username") or user
 
-    def allowed(self, ticket):
+    def allowed(self, ticket, node=""):
+        """May this account modify and restart this host, or another node of the cluster?"""
         if self.pve:
-            path = "/nodes/" + socket.gethostname().split(".")[0]
+            path = "/nodes/" + (node or THIS_NODE)
             needed = {"Sys.Modify", "Sys.PowerMgmt"}
         else:
             path = "/system"
@@ -181,7 +183,10 @@ class Api:
 
 # --- Commands to the root part ---------------------------------------------------
 
-def command(lang, line):
+def command(lang, line, node=""):
+    """Runs a command here or, passed on by the root part, on another node of the cluster."""
+    if node:
+        line = f"on {node} {line}"
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(310)
         try:
@@ -205,9 +210,21 @@ def command(lang, line):
     raise Problem("The update service does not answer.", "Der Update-Dienst antwortet nicht.")
 
 
-def status(lang):
+def overview(lang):
+    """The other nodes of the cluster."""
+    nodes = []
+    for line in command(lang, "overview").splitlines():
+        name, _, value = line.partition("=")
+        if name == "HOST":
+            nodes.append({"STATE": ""})
+        if nodes:
+            nodes[-1][name] = value
+    return nodes
+
+
+def status(lang, node=""):
     st = {"OLDCRON": [], "CTDATA": []}
-    for line in command(lang, "status").splitlines():
+    for line in command(lang, "status", node).splitlines():
         name, _, value = line.partition("=")
         if name == "OLDCRON":
             st["OLDCRON"].append(value)
@@ -313,6 +330,8 @@ color:var(--fg);cursor:pointer}footer{margin:1.5rem 0}button.primary{background:
 details{margin-top:.9rem}summary{cursor:pointer}.row{display:flex;flex-wrap:wrap;gap:.6rem}.msg{border-left:4px solid var(--ok)}.msg.bad{border-color:var(--bad)}
 .warn{background:var(--warn);color:var(--warnfg)}.ok{color:var(--ok)}.bad{color:var(--bad)}
 pre{overflow:auto;max-height:26rem;margin:0;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.nodes li{padding:.6rem 0;border-top:1px solid var(--line)}.nodes form{margin-top:.5rem}
+[aria-current]{color:inherit;text-decoration:none}
 ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
 .login{max-width:24rem;margin:8vh auto 0}
 """
@@ -372,15 +391,22 @@ def tfa_page(lang, csrf, error=None):
                      "Sicherheitsschlüssel (WebAuthn) gehen hier nicht.")}</p></div>""")
 
 
-def button(csrf, target, text, css=""):
-    return (f'<form method="post" action="{target}"><input type="hidden" name="csrf" value="{e(csrf)}">'
+def hidden(s, node=""):
+    """The fields every form needs. The node is in the form and not in the session, so
+    that two open tabs cannot change the wrong one."""
+    field = f'<input type="hidden" name="node" value="{e(node)}">' if node else ""
+    return f'<input type="hidden" name="csrf" value="{e(s["csrf"])}">{field}'
+
+
+def button(key, target, text, css=""):
+    return (f'<form method="post" action="{target}">{key}'
             f'<button class="{css}">{e(text)}</button></form>')
 
 
 def header_html(lang, s, info=""):
     line = " · ".join(filter(None, (info, s["name"])))
     return (f'<header><div><h1>Proxmox Auto-Update</h1><span class="mut">{e(line)}</span></div>'
-            f'{button(s["csrf"], "/logout", pick(lang, "Sign out", "Abmelden"))}</header>')
+            f'{button(hidden(s), "/logout", pick(lang, "Sign out", "Abmelden"))}</header>')
 
 
 SYSTEMS = {"debian": "Debian", "devuan": "Devuan", "ubuntu": "Ubuntu", "alpine": "Alpine",
@@ -389,7 +415,7 @@ SYSTEMS = {"debian": "Debian", "devuan": "Devuan", "ubuntu": "Ubuntu", "alpine":
 UNSUPPORTED = {"gentoo", "nixos"}
 
 
-def containers_html(lang, csrf, st):
+def containers_html(lang, key, st, where=""):
     if "CT" not in st:
         return ""
     chosen = st.get("CT_LIST", "").split(",")
@@ -407,7 +433,7 @@ def containers_html(lang, csrf, st):
     listing = "".join(rows) or '<p class="mut">' + pick(
         lang, "There are no containers on this host.", "Auf diesem Host gibt es keine Container.") + "</p>"
     return f"""<form class="card" method="post" action="/containers">
-<h2>{pick(lang, "LXC containers", "LXC-Container")}</h2><input type="hidden" name="csrf" value="{e(csrf)}">
+<h2>{pick(lang, "LXC containers", "LXC-Container")}{where}</h2>{key}
 <fieldset><label class="choice"><input type="checkbox" name="on" value="yes"{" checked" if st["CT"] == "yes" else ""}>
 <span>{pick(lang, "Update selected containers too", "Ausgewählte Container mit aktualisieren")}<br>
 <span class="mut">{pick(lang, "Runs before the host update. Updates the system packages, not Docker images or "
@@ -425,11 +451,71 @@ def containers_html(lang, csrf, st):
 <button class="primary">{pick(lang, "Save containers", "Container speichern")}</button></form>"""
 
 
-def main_page(lang, s, st, message):
+def cluster_html(lang, s, nodes, here, busy, new):
+    """All nodes with their schedule. "here" is the one the rest of the page is about."""
     def t(en, de):
         return pick(lang, en, de)
 
-    csrf = s["csrf"]
+    states = {"offline": t("Offline", "Offline"),
+              "unreachable": t("Cannot be reached over SSH", "Per SSH nicht erreichbar"),
+              "missing": t("The tool is not installed there", "Dort ist das Tool nicht installiert")}
+    own = nodes[0].get("VERSION", "")
+    rows, outdated = [], False
+    missing = [n["HOST"] for n in nodes if n["STATE"] == "missing"]
+    for n in nodes:
+        host = n["HOST"]
+        extra = ""
+        if n["STATE"] == "ok":
+            name = (f'<a href="/{"" if n is nodes[0] else "?node=" + quote(host)}"'
+                    f'{" aria-current=page" if host == here else ""}>{e(host)}</a>')
+            if n.get("RUNNING") == "yes":
+                line = t("Update is running", "Update läuft gerade")
+            elif n.get("ACTIVE") == "yes":
+                line = t("Next update", "Nächstes Update") + ": " + point_in_time(lang, n.get("NEXT"))
+            else:
+                line = t("No schedule active", "Kein Zeitplan aktiv")
+            when, _, what = n.get("LAST", "").partition(" ")
+            info = [t("Last run", "Letzter Lauf") + f": {point_in_time(lang, when)}, {what}"] if what else []
+            version = f'{t("Version", "Version")} {n.get("VERSION", "")}'
+            if older(n.get("VERSION", ""), own):
+                outdated = True
+                version += t(", outdated", ", veraltet")
+            extra = "<br>".join(e(x) for x in info + [version])
+            if n.get("SELFUPDATE") and n is not nodes[0]:
+                extra += f'<br><span class="bad">{e(n["SELFUPDATE"])}</span>'
+        else:
+            name, line = e(host), states.get(n["STATE"], "")
+            if n["STATE"] == "missing" and not busy:
+                extra = button(hidden(s, host), "/push", t(f"Install on {host}", f"Auf {host} installieren"))
+        rows.append(f'<li><b>{name}</b><br>{e(line)}<div class="mut">{extra}</div></li>')
+    spread = ""
+    if len(missing) > 1 and not busy and not new:
+        spread = button(hidden(s), "/rollout", t(f"Install {own} on all nodes", f"{own} auf allen Knoten installieren"),
+                        "primary")
+    elif outdated and not busy and not new:
+        spread = button(hidden(s), "/spread", t(f"Update the other nodes to {own}",
+                                                f"Andere Knoten auf {own} aktualisieren"), "primary")
+    return f"""<section class="card nodes"><h2>{t("Nodes in the cluster", "Knoten im Cluster")}</h2>
+<p class="mut">{t("Choose a node to change its settings below.",
+                  "Wähle einen Knoten, um unten seine Einstellungen zu ändern.")}</p>
+<ul>{"".join(rows)}</ul>{spread}</section>"""
+
+
+def older(a, b):
+    try:
+        return [int(x) for x in a.split(".")] < [int(x) for x in b.split(".")]
+    except ValueError:
+        return False
+
+
+def main_page(lang, s, st, message, nodes=(), node=""):
+    """nodes: all nodes of a cluster, this one first. node: another node that was chosen."""
+    def t(en, de):
+        return pick(lang, en, de)
+
+    key = hidden(s, node)
+    where = f' – {e(st.get("NODE", ""))}' if nodes else ""
+    updating = not node and st.get("UPDATING") == "yes"
     active = st.get("ACTIVE") == "yes"
     running = st.get("RUNNING") == "yes"
     restart = st.get("RESTART") == "yes"
@@ -453,23 +539,32 @@ def main_page(lang, s, st, message):
                f"</h2><pre>{e(lines)}</pre><p>" +
                t("It starts an additional update. Before it is disabled, the crontab is saved in /root.",
                  "Er startet zusätzlich ein Update. Beim Stilllegen wird die crontab vorher in /root gesichert.") +
-               f'</p>{button(csrf, "/oldcron", t("Disable old entry", "Alten Eintrag stilllegen"))}</section>')
+               f'</p>{button(key, "/oldcron", t("Disable old entry", "Alten Eintrag stilllegen"))}</section>')
 
     news = ""
-    if st.get("NEWVERSION"):
+    if updating:
+        news = message_html(True, t("The tool is being updated. This page reloads by itself.",
+                                    "Das Tool wird gerade aktualisiert. Die Seite lädt sich selbst neu."))
+    elif st.get("NEWVERSION") and not node:
+        order = "<p>" + t("Updates this node first, then the others one after the other. If one of them fails, the rest "
+                          "stay as they are.",
+                          "Aktualisiert zuerst diesen Knoten, dann nacheinander die anderen. Klappt es bei einem nicht, "
+                          "bleiben die übrigen, wie sie sind.") + "</p>" if nodes else ""
         news = (f'<section class="card msg"><h2>{t("New version", "Neue Version")} {e(st["NEWVERSION"])}</h2>'
                 f'<p><a href="{SOURCE_URL}/releases/tag/v{e(st["NEWVERSION"])}" rel="noreferrer">'
-                f'{t("What has changed", "Was sich geändert hat")}</a></p>' +
-                button(csrf, "/selfupdate", t("Update to", "Auf") + " " + st["NEWVERSION"] + t("", " aktualisieren"),
+                f'{t("What has changed", "Was sich geändert hat")}</a></p>{order}' +
+                button(key, "/selfupdate", t("Update to", "Auf") + " " + st["NEWVERSION"] + t("", " aktualisieren"),
                        "primary") +
                 f'<details><summary>{t("Update by hand", "Von Hand aktualisieren")}</summary><p>' +
                 t("Run this as root on the host. Your settings are kept.",
                   "Als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
                 f'</p><pre>{e(INSTALL)}</pre></details></section>')
-    if st.get("SELFUPDATE"):
+    if st.get("SELFUPDATE") and not node:
         news = message_html(False, t("The last update of this tool failed", "Die letzte Aktualisierung des Tools ist gescheitert")
                             + ": " + st["SELFUPDATE"] + ".") + news
 
+    if nodes:
+        news += cluster_html(lang, s, nodes, node or nodes[0]["HOST"], updating, st.get("NEWVERSION") and not node)
     chosen = st.get("DAYS", "").split(",")
     days = "".join(f'<label><input type="checkbox" name="day" value="{en}"{" checked" if en in chosen else ""}>'
                    f"<span>{t(en, de)}</span></label>" for en, de in DAYS)
@@ -491,22 +586,25 @@ def main_page(lang, s, st, message):
     cluster = ""
     if st.get("CLUSTER") == "yes":
         cluster = '<p class="mut">' + t("Applies to this node only. In a cluster, only one node restarts at a time.",
-                                        "Gilt nur für diesen Knoten. Im Cluster startet immer nur ein Knoten neu.") + "</p>"
-    off = button(csrf, "/off", t("Switch schedule off", "Zeitplan abschalten")) if active else ""
+                                        "Gilt nur für diesen Knoten. Im Cluster startet immer nur ein Knoten neu.") + " " + t(
+                                            "Give each node a different time, so that not all of them update at once.",
+                                            "Stell für jeden Knoten eine andere Zeit ein, damit nicht alle zugleich "
+                                            "aktualisieren.") + "</p>"
+    off = button(key, "/off", t("Switch schedule off", "Zeitplan abschalten")) if active else ""
     start = ""
     if not running:
         after = (t("The update starts right away. After that, the host restarts if needed.",
                    "Das Update startet sofort, danach startet der Host bei Bedarf neu.") if restart else
                  t("The update starts right away, without a restart.", "Das Update startet sofort, ohne Neustart."))
         start = (f'<details><summary>{t("Update now …", "Jetzt aktualisieren …")}</summary><p>{after}</p>'
-                 f'{button(csrf, "/start", t("Yes, update now", "Ja, jetzt aktualisieren"), "primary")}</details>')
+                 f'{button(key, "/start", t("Yes, update now", "Ja, jetzt aktualisieren"), "primary")}</details>')
     kind = TYPES.get(st.get("TYPE"))
     info = " · ".join(filter(None, (kind and t(*kind), st.get("NODE"),
                                     st.get("VERSION") and f'{t("Version", "Version")} {st["VERSION"]}')))
     return page(lang, "Proxmox Auto-Update", f"""{header_html(lang, s, info)}{message}
 {news}<section class="card">{state}</section>{old}
-<form class="card" method="post" action="/set"><h2>{t("Schedule", "Zeitplan")}</h2>
-<input type="hidden" name="csrf" value="{e(csrf)}">
+<form class="card" method="post" action="/set"><h2>{t("Schedule", "Zeitplan")}{where}</h2>
+{key}
 <fieldset><legend>{t("Weekdays", "Wochentage")}</legend><div class="days">{days}</div></fieldset>
 <fieldset><label class="lab" for="z">{t("Time", "Uhrzeit")}</label>
 <input id="z" type="time" name="time" value="{e(st.get("TIME", ""))}" required></fieldset>
@@ -522,9 +620,9 @@ def main_page(lang, s, st, message):
       "Es ist ein systemd-Timer, kein Cronjob. Deshalb taucht er in crontab -l nicht auf. Auf dem Host siehst du ihn mit:")}</p>
 <pre>systemctl list-timers 'pve-auto-update*'</pre><p>{t("Log of the runs:", "Protokoll der Läufe:")}</p>
 <pre>journalctl -u pve-auto-update</pre></details></form>
-{containers_html(lang, csrf, st)}
-<form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}</h2>
-<input type="hidden" name="csrf" value="{e(csrf)}">
+{containers_html(lang, key, st, where)}
+<form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}{where}</h2>
+{key}
 <p class="mut">{t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
                   "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")}</p>
 <fieldset><legend>{t("Report about the runs", "Bericht über die Läufe")}</legend>{mails}</fieldset>
@@ -541,27 +639,27 @@ def main_page(lang, s, st, message):
       "Schau in Proxmox in die Matcher der Benachrichtigungen. Mails an root haben den Schweregrad unknown. Lässt ein "
       "Matcher nur Warnungen und Fehler durch, wähle dort zusätzlich unknown aus. Prüfe auch, ob bei root eine "
       "Mailadresse hinterlegt ist.")}</p></details></form>
-<section class="card"><h2>{t("Actions", "Aktionen")}</h2><div class="row">
-{button(csrf, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
-<form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>
-{button(csrf, "/checkversion", t("Look for a new version", "Nach neuer Version suchen"))}{off}</div>{start}
+<section class="card"><h2>{t("Actions", "Aktionen")}{where}</h2><div class="row">
+{button(key, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
+<form method="get" action="/log">{f'<input type="hidden" name="node" value="{e(node)}">' if node else ""}<button>{t("Log", "Protokoll")}</button></form>
+{"" if node else button(key, "/checkversion", t("Look for a new version", "Nach neuer Version suchen"))}{off}</div>{start}
 <details><summary>{t("Remove completely …", "Komplett entfernen …")}</summary><p>{
     t("Deletes schedule, settings and this web interface from the host. Installed updates and container snapshots stay. "
       "A disabled old cron entry has to be switched on again by hand.",
       "Löscht Zeitplan, Einstellungen und diese Weboberfläche vom Host. Installierte Updates und Container-Snapshots "
       "bleiben. Einen stillgelegten alten Cron-Eintrag musst du selbst wieder einschalten.")}</p>
-{button(csrf, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", "10" if running else "")
+{button(key, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", "10" if running or updating else "")
 
 
 CHECKS = {"cluster_ok": ("Cluster", "Cluster"), "tasks_ok": ("Running tasks", "Laufende Aufgaben"),
           "ceph_ok": ("Ceph", "Ceph"), "zfs_ok": ("ZFS", "ZFS"), "san_ok": ("iSCSI and SAN", "iSCSI und SAN")}
 
 
-def back(lang):
-    return f'<p><a href="/">{pick(lang, "Back", "Zurück")}</a></p>'
+def back(lang, node=""):
+    return f'<p><a href="/{"?node=" + quote(node) if node else ""}">{pick(lang, "Back", "Zurück")}</a></p>'
 
 
-def check_page(lang, s, text):
+def check_page(lang, s, text, node=""):
     rows = []
     for line in text.splitlines():
         line = re.sub(r"^\S+ \S+ ", "", line)
@@ -574,13 +672,14 @@ def check_page(lang, s, text):
         else:
             rows.append(f'<li class="mut">{e(line.removeprefix("[INFO] "))}</li>')
     return page(lang, pick(lang, "Check", "Prüfung"), f"""{header_html(lang, s)}<section class="card">
-<h2>{pick(lang, "Restart conditions", "Neustart-Bedingungen")}</h2><ul>{"".join(rows)}</ul></section>{back(lang)}""")
+<h2>{pick(lang, "Restart conditions", "Neustart-Bedingungen")}{" – " + e(node) if node else ""}</h2>
+<ul>{"".join(rows)}</ul></section>{back(lang, node)}""")
 
 
-def log_page(lang, s, text):
+def log_page(lang, s, text, node=""):
     title = pick(lang, "Log", "Protokoll")
-    return page(lang, title, f"""{header_html(lang, s)}<section class="card"><h2>{title}</h2>
-<pre tabindex="0">{e(text) or pick(lang, "No entries yet.", "Noch keine Einträge.")}</pre></section>{back(lang)}""")
+    return page(lang, title, f"""{header_html(lang, s)}<section class="card"><h2>{title}{" – " + e(node) if node else ""}</h2>
+<pre tabindex="0">{e(text) or pick(lang, "No entries yet.", "Noch keine Einträge.")}</pre></section>{back(lang, node)}""")
 
 
 def simple_page(lang, en, de):
@@ -722,8 +821,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def home(self, cookie=None):
-        self.send("", 303, [("Location", "/")] + ([("Set-Cookie", cookie)] if cookie else []))
+    def home(self, cookie=None, node=""):
+        self.send("", 303, [("Location", "/?node=" + quote(node) if node else "/")] + ([("Set-Cookie", cookie)] if cookie else []))
 
     @staticmethod
     def cookie(value, age=MAX_AGE, name=COOKIE):
@@ -739,6 +838,23 @@ class Handler(BaseHTTPRequestHandler):
         self.server.sessions.drop(key)
         log(f"Session ended, no longer allowed: {s['name']} from {self.address}")
         return False
+
+    def chosen_node(self, s, fields):
+        """The other node a request is about, empty for this one. Its own rights count."""
+        node = fields.get("node", [""])[0]
+        if node in ("", THIS_NODE):
+            return ""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", node):
+            raise Problem("Invalid input.", "Ungültige Eingabe.")
+        if not self.server.api.pve or not self.may_change(s, node):
+            raise Problem(f"This account may not modify {node}.", f"Dieses Konto darf {node} nicht ändern.")
+        return node
+
+    def may_change(self, s, node):
+        try:
+            return self.server.api.allowed(s["ticket"], node)
+        except Denied:
+            return False
 
     def do_GET(self):
         self.deadline.cancel()
@@ -758,16 +874,23 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self.still_allowed(key, s):
                 return self.home(self.cookie("", 0))
+            node = self.chosen_node(s, parse_qs(url.query))
             if url.path == "/log":
-                return self.send(log_page(lang, s, command(lang, "log")))
-            st = status(lang)
+                return self.send(log_page(lang, s, command(lang, "log", node), node))
+            own = status(lang)
+            nodes = []
+            if own.get("CLUSTER") == "yes":
+                nodes = [dict(own, HOST=own["NODE"], STATE="ok")]
+                nodes += [n for n in overview(lang) if self.may_change(s, n["HOST"])]
+            st = status(lang, node) if node else own
             if "CT" in st and not self.server.api.containers_allowed(s["ticket"]):
                 del st["CT"]
         except Problem as ex:
             return self.send(page(lang, pick(lang, "Error", "Fehler"),
-                                  header_html(lang, s) + message_html(False, ex.text(lang))), 503)
+                                  header_html(lang, s) + message_html(False, ex.text(lang)) + back(lang)), 503)
         message, s["message"] = s["message"], None
-        self.send(main_page(lang, s, st, message_html(message[0], pick(lang, *message[1:])) if message else ""))
+        self.send(main_page(lang, s, st, message_html(message[0], pick(lang, *message[1:])) if message else "",
+                            nodes, node))
 
     do_HEAD = do_GET
 
@@ -799,11 +922,19 @@ class Handler(BaseHTTPRequestHandler):
         if s["stage"] == "tfa":
             return self.second_factor(lang, key, s, fields) if path == "/tfa" else self.home()
 
+        node = ""
         try:
             if not self.still_allowed(key, s):
                 return self.home(self.cookie("", 0))
+            if path in ("/selfupdate", "/spread", "/rollout"):
+                # Changes all nodes, so the account needs the rights on all of them
+                if self.server.api.pve:
+                    for n in overview(lang):
+                        self.chosen_node(s, {"node": [n["HOST"]]})
+            else:
+                node = self.chosen_node(s, fields)
             if path == "/check":
-                return self.send(check_page(lang, s, command(lang, "check")))
+                return self.send(check_page(lang, s, command(lang, "check", node), node))
             if path == "/checkversion":
                 found = command(lang, "checkversion").strip()
                 s["message"] = ((True, f"Version {found} is available.", f"Version {found} ist verfügbar.") if found else
@@ -818,12 +949,16 @@ class Handler(BaseHTTPRequestHandler):
                     "Das dauert etwa eine halbe Minute. Danach geht es von selbst zurück zur Startseite, und du meldest dich "
                     "neu an.") + "</p>", refresh="30;url=/"))
             if path == "/uninstall":
-                command(lang, "uninstall")
-                log(f"{s['name']} from {self.address}: uninstall")
+                command(lang, "uninstall", node)
+                log(f"{s['name']} from {self.address}: {node} uninstall")
                 return self.send(page(lang, "Proxmox Auto-Update", "<h1>" + pick(
                     lang, "Proxmox Auto-Update is being removed", "Proxmox Auto-Update wird entfernt") + "</h1><p>" + pick(
                     lang, "This takes a few seconds. You can close this page.",
                     "Das dauert ein paar Sekunden. Du kannst die Seite schließen.") + "</p>"))
+            if path in ("/spread", "/rollout", "/push"):
+                command(lang, f"push {node}" if path == "/push" else path[1:])
+                log(f"{s['name']} from {self.address}: {path[1:]} {node}")
+                return self.home()
             if path == "/set":
                 action = self.schedule(fields), "Schedule saved.", "Zeitplan gespeichert."
             elif path == "/containers":
@@ -835,12 +970,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 action = ACTIONS.get(path)
             if action:
-                command(lang, action[0])
-                log(f"{s['name']} from {self.address}: {action[0]}")
+                command(lang, action[0], node)
+                log(f"{s['name']} from {self.address}: {node} {action[0]}")
                 s["message"] = (True, *action[1:])
         except Problem as ex:
             s["message"] = (False, ex.en, ex.de)
-        self.home()
+        self.home(node=node)
 
     @staticmethod
     def schedule(fields):

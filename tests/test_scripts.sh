@@ -11,7 +11,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 stub=/usr/local/sbin
 failed=0
 tmp=$(mktemp -d)
-trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query $stub/curl; rm -rf "$tmp"' EXIT
+trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query $stub/curl $stub/ssh $stub/systemd-run; rm -rf "$tmp"' EXIT
 
 fake() { printf '#!/bin/sh\n%s\n' "$2" >"$stub/$1"; chmod 755 "$stub/$1"; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2"; failed=1; fi; }
@@ -172,6 +172,60 @@ if [ -e "$state/self-update" ]; then r=yes; else r=no; fi
 check "a new installation clears the failure" "$r" no
 "$self" --uninstall >/dev/null 2>&1
 rm -rf /etc/pve "$stub/curl"
+
+# Other nodes of a cluster. ssh is a stand-in that answers for each address.
+sh "$repo/install.sh" >/dev/null 2>&1 || { mkdir -p /etc/pve/local; : >/etc/pve/local/pve-ssl.pem; : >/etc/pve/local/pve-ssl.key; sh "$repo/install.sh" >/dev/null 2>&1; }
+mkdir -p /etc/pve/nodes/old; : >/etc/pve/corosync.conf; : >/etc/pve/nodes/old/ssh_known_hosts
+cat >/etc/pve/.members <<EOF
+{"nodename": "$(uname -n | cut -d. -f1)", "nodelist": {
+ "$(uname -n | cut -d. -f1)": {"id": 1, "online": 1, "ip": "10.0.0.1"},
+ "busy": {"id": 2, "online": 1, "ip": "10.0.0.2"}, "gone": {"id": 3, "online": 0, "ip": "10.0.0.3"},
+ "new": {"id": 4, "online": 1, "ip": "10.0.0.4"}, "newer": {"id": 5, "online": 1, "ip": "10.0.0.5"},
+ "old": {"id": 6, "online": 1, "ip": "10.0.0.6"}, "xbad": {"id": 7, "online": 1, "ip": "10.0.0.7"},
+ "zlast": {"id": 8, "online": 1, "ip": "10.0.0.8"}}}
+EOF
+cat >"$stub/ssh" <<EOF
+#!/bin/sh
+echo "\$*" >>$tmp/ssh
+case \$* in
+    *take-over*)
+        cat >/dev/null
+        case \$* in *10.0.0.2*) echo busy; r=75 ;; *10.0.0.7*) echo xbad; r=1 ;; *10.0.0.4*) echo new; r=0 ;; *) echo other; r=0 ;; esac >>$tmp/pushed
+        case \$* in *10.0.0.2*) exit 75 ;; *10.0.0.7*) exit 1 ;; esac; exit 0 ;;
+    *sed*) case \$* in *10.0.0.4*) ;; *10.0.0.5*) echo 99.0.0 ;; *) echo 0.4.0 ;; esac ;;
+    *--request*)
+        cat >>$tmp/lines
+        case \$* in *10.0.0.4*) exit 127 ;; *10.0.0.7*) exit 255 ;; *) printf 'OK\nVERSION=0.4.0\nDAYS=Sun\n' ;; esac ;;
+esac
+EOF
+fake systemd-run "echo \"\$*\" >>$tmp/run"
+chmod 755 "$stub/ssh"
+ask() { echo "$1" | "$self" --request 2>/dev/null; }
+check "overview" "$(ask 'en overview' | tr '\n' ' ')" "OK HOST=busy STATE=ok VERSION=0.4.0 HOST=gone STATE=offline HOST=new STATE=missing HOST=newer STATE=ok VERSION=0.4.0 HOST=old STATE=ok VERSION=0.4.0 HOST=xbad STATE=unreachable HOST=zlast STATE=ok VERSION=0.4.0 "
+if grep -q 10.0.0.3 "$tmp/ssh"; then r=yes; else r=no; fi
+check "an offline node is not contacted" "$r" no
+check "the host key of the node is checked" "$(grep 10.0.0.6 "$tmp/ssh" | head -n 1)" "-e none -o BatchMode=yes -o ConnectTimeout=5 -o HostKeyAlias=old -o UserKnownHostsFile=/etc/pve/nodes/old/ssh_known_hosts -o GlobalKnownHostsFile=none root@10.0.0.6 $self --request"
+rm -f "$tmp/lines"
+ask 'de on old set Mon 04:00 weekly yes' >/dev/null
+check "a command reaches the other node unchanged" "$(cat "$tmp/lines")" "de set Mon 04:00 weekly yes"
+rm -f "$tmp/lines"
+for bad in 'on old on zlast off' 'on old selfupdate' 'on old push new' 'on -oProxyCommand=x status' 'on ../x status' 'on old;id status' 'on old' 'push -x' 'push a/b' 'push'; do
+    check "refused: $bad" "$(ask "en $bad")" "ERROR Invalid input"
+done
+if [ -e "$tmp/lines" ]; then r=yes; else r=no; fi
+check "nothing refused was passed on" "$r" no
+check "unknown node" "$(ask 'en on nobody status')" "ERROR nobody cannot be reached"
+"$self" --spread >/dev/null 2>&1
+check "older nodes only, a busy one is skipped, stop after a failure" "$(tr '\n' ' ' <"$tmp/pushed")" "busy other xbad "
+check "the nodes left out are named" "$(sed -n 1p "$state/self-update")" "Not updated: busy xbad"
+rm -f "$tmp/pushed"
+"$self" --spread all >/dev/null 2>&1
+check "with all, missing nodes too" "$(tr '\n' ' ' <"$tmp/pushed")" "busy new other xbad "
+ask 'en rollout' >/dev/null
+check "rollout runs as a unit of its own" "$(tail -n 1 "$tmp/run")" "--quiet --collect --unit=pve-auto-update-self $self --spread all"
+rm -f /etc/pve/corosync.conf
+"$self" --uninstall >/dev/null 2>&1
+rm -rf /etc/pve "$stub/ssh" "$stub/systemd-run"
 
 # The request interface only accepts valid commands
 for q in 'status' 'en set Sun;id 03:00 weekly yes' 'en set Sun 3:00 weekly yes' 'en set Sun 03:00 * yes' \
