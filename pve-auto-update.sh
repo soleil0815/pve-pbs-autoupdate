@@ -1,320 +1,369 @@
 #!/bin/sh
 # ==============================================================================
-# pve-auto-update.sh - automatische Updates für Proxmox VE und Backup Server,
-#                      Neustart nur bei Bedarf
+# pve-auto-update.sh - scheduled updates for Proxmox VE and Proxmox Backup Server,
+#                      restart only if needed and only if it is safe
 # ==============================================================================
-# Aufruf:
-#   pve-auto-update.sh                  Menü zum Einrichten (im Terminal)
-#   pve-auto-update.sh --lauf           Update, danach bei Bedarf Neustart (Timer)
-#   pve-auto-update.sh --pruefen        nur prüfen und anzeigen, ändert nichts
-#   pve-auto-update.sh --nach-neustart  Aufräumen nach dem Neustart (Dienst)
-#   pve-auto-update.sh --installieren   Dienste und Weboberfläche anlegen
-#   pve-auto-update.sh --entfernen      alles wieder entfernen
-#   pve-auto-update.sh --anfrage        ein Befehl von der Weboberfläche (Socket)
+# Usage:
+#   pve-auto-update.sh                  setup menu (in a terminal)
+#   pve-auto-update.sh --run            update, then restart if needed (timer)
+#   pve-auto-update.sh --check          show the restart checks, changes nothing
+#   pve-auto-update.sh --after-restart  clean up after the restart (service)
+#   pve-auto-update.sh --news           look for a new version, tell root once (timer)
+#   pve-auto-update.sh --install        create the services and the web interface
+#   pve-auto-update.sh --uninstall      remove everything
+#   pve-auto-update.sh --request        one command from the web interface (socket)
 #
-# Bedienung: https://<host>:8016 oder dieses Menü. Im Cluster auf jedem Knoten einrichten.
-# Protokoll: journalctl -u pve-auto-update.service
+# Web interface: https://<host>:8016. In a cluster, install it on every node.
+# Log: journalctl -u pve-auto-update.service
 #
-# Exit-Codes: 0 = ok, 1 = Fehler, 2 = falscher Aufruf, 75 = Neustart verschoben
+# Exit codes: 0 = ok, 1 = error, 2 = wrong usage, 75 = restart postponed
 # ==============================================================================
 
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.1.0
+VERSION=0.2.0
 
 set -u
+ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
 DEBIAN_FRONTEND=noninteractive
 HOME=/root
 export PATH LC_ALL DEBIAN_FRONTEND HOME
 
-# So viele Minuten wird gewartet, bis ein Neustart gefahrlos möglich ist
-WARTEN_MIN=60
+# How many minutes to wait until a restart is safe
+WAIT_MIN=60
 
-KNOTEN=$(uname -n | cut -d. -f1)
-STATUS_DIR=/var/lib/pve-auto-update
-NOOUT_MERKER=$STATUS_DIR/noout-gesetzt
-SPERRE=/etc/pve/priv/pve-auto-update.lock    # gilt clusterweit
-GRUND=
+NODE=$(uname -n | cut -d. -f1)
+STATE_DIR=/var/lib/pve-auto-update
+NOOUT_MARK=$STATE_DIR/noout-set
+LOCK=/etc/pve/priv/pve-auto-update.lock    # applies to the whole cluster
 
-ZIEL=/usr/local/bin/pve-auto-update.sh
-KONF=/etc/pve-auto-update.conf
+SELF=/usr/local/bin/pve-auto-update.sh
+CONF=/etc/pve-auto-update.conf
 UNITS=/etc/systemd/system
 WEB=/usr/local/lib/pve-auto-update/web.py
-WEB_NUTZER=pve-auto-update
+WEB_USER=pve-auto-update
 WEB_PORT=8016
-ALT_CRON=/etc/cron.d/pve-auto-update         # aus der Fassung ohne Menü
+REPO=soleil0815/pve-pbs-autoupdate
+OLD_CRON=/etc/cron.d/pve-auto-update       # from a version before the first release
 
-log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
-hat() { command -v "$1" >/dev/null 2>&1; }
+has() { command -v "$1" >/dev/null 2>&1; }
 
-ist_cluster() { [ -f /etc/pve/corosync.conf ]; }
-ist_ceph()    { [ -f /etc/pve/ceph.conf ] && hat ceph; }
-hat_osds()    { ls -d /var/lib/ceph/osd/ceph-* >/dev/null 2>&1; }
+# --- Settings and language -----------------------------------------------------
 
-# --- Einzelprüfungen: Rückgabe 0 = in Ordnung, sonst steht der Grund in GRUND --
+conf_raw() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" | tail -n 1; }
+
+# conf_get KEY OLD_KEY DEFAULT - version 0.1.0 used German keys and values
+conf_get() {
+    value=$(conf_raw "$1")
+    [ -n "$value" ] || value=$(conf_raw "$2")
+    case $value in
+        ja) value=yes ;; nein) value=no ;;
+        woche) value=weekly ;; zwei) value=twice ;; monat) value=monthly ;;
+    esac
+    printf '%s\n' "${value:-$3}"
+}
+
+conf_load() {
+    DAYS=$(conf_get DAYS TAGE Sun)
+    TIME=$(conf_get TIME ZEIT 03:00)
+    RHYTHM=$(conf_get RHYTHM RHYTHMUS weekly)
+    RESTART=$(conf_get RESTART NEUSTART yes)
+    NEWS=$(conf_get NEWS NEWS yes)
+    CT=$(conf_get CT CT no)
+    CT_LIST=$(conf_get CT_LIST CT_LISTE '')
+    CT_NO_SNAP=$(conf_get CT_NO_SNAP CT_OHNE_SNAP no)
+}
+
+conf_save() {
+    printf '%s=%s\n' LANGUAGE "$L" DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
+        NEWS "$NEWS" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
+        mv "$CONF.new" "$CONF"
+}
+
+# The language last used to save settings; before that the one of the system
+detect_language() {
+    L=$(conf_raw LANGUAGE)
+    case $L in de|en) return 0 ;; esac
+    if [ -n "$(conf_raw TAGE)" ]; then L=de; return 0; fi    # 0.1.0 was German only
+    [ -n "$ENV_LANG" ] || ENV_LANG=$(sed -n 's/^LANG="\{0,1\}//p' /etc/default/locale 2>/dev/null | tail -n 1)
+    case $ENV_LANG in de*) L=de ;; *) L=en ;; esac
+}
+detect_language
+
+# m ENGLISH GERMAN - prints the text in the current language
+m() { if [ "$L" = de ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+
+# log LEVEL ENGLISH GERMAN
+log() { printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$(m "$2" "$3")"; }
+
+# Remembers why something is not possible, in both languages
+REASON_EN='' REASON_DE=''
+because() { REASON_EN=$1 REASON_DE=$2; }
+reason()  { m "$REASON_EN" "$REASON_DE"; }
+
+# --- Checks: return 0 = fine, otherwise the reason is set ----------------------
+
+is_cluster() { [ -f /etc/pve/corosync.conf ]; }
+is_ceph()    { [ -f /etc/pve/ceph.conf ] && has ceph; }
+has_osds()   { ls -d /var/lib/ceph/osd/ceph-* >/dev/null 2>&1; }
 
 cluster_ok() {
-    ist_cluster || return 0
+    is_cluster || return 0
     timeout 30 pvecm status 2>/dev/null | awk '
         /^Expected votes:/ { e = $3 }
         /^Total votes:/    { t = $3 }
         END { exit !(e > 0 && e == t) }' && return 0
-    GRUND="Cluster ist nicht vollständig"
+    because "The cluster is not complete" "Cluster ist nicht vollständig"
     return 1
 }
 
 tasks_ok() {
-    # Offene Konsolen zählen nicht, Backups, Migrationen usw. schon
-    laufend=$(pgrep -af '^task UPID:' |
+    # Open consoles do not count, backups, migrations and so on do
+    running=$(pgrep -af '^task UPID:' |
         grep -Ev ':(vncproxy|vncshell|termproxy|spiceproxy|spiceshell):')
-    if [ -n "$laufend" ]; then
-        GRUND="Es laufen noch Proxmox-Tasks (Backup, Migration o. Ä.)"
+    if [ -n "$running" ]; then
+        because "Proxmox tasks are still running (backup, migration or similar)" \
+            "Es laufen noch Proxmox-Tasks (Backup, Migration o. Ä.)"
         return 1
     fi
-    # Backup Server: Tasks laufen dort nicht als eigene Prozesse
-    hat proxmox-backup-manager || return 0
-    if ! liste=$(timeout 60 proxmox-backup-manager task list --output-format json-pretty 2>/dev/null); then
-        GRUND="Backup Server antwortet nicht"
+    # Backup Server: tasks are not separate processes there
+    has proxmox-backup-manager || return 0
+    if ! list=$(timeout 60 proxmox-backup-manager task list --output-format json-pretty 2>/dev/null); then
+        because "The Backup Server does not answer" "Backup Server antwortet nicht"
         return 1
     fi
-    if printf '%s\n' "$liste" | grep '"upid"' | grep -qv ':termproxy:'; then
-        GRUND="Auf dem Backup Server laufen noch Tasks (Backup, Prüfung o. Ä.)"
+    if printf '%s\n' "$list" | grep '"upid"' | grep -qv ':termproxy:'; then
+        because "Tasks are still running on the Backup Server (backup, verification or similar)" \
+            "Auf dem Backup Server laufen noch Tasks (Backup, Prüfung o. Ä.)"
         return 1
     fi
     return 0
 }
 
 ceph_ok() {
-    ist_ceph || return 0
-    zustand=$(timeout 30 ceph health 2>/dev/null)
-    case $zustand in
+    is_ceph || return 0
+    health=$(timeout 30 ceph health 2>/dev/null | head -n 1)
+    case $health in
         HEALTH_OK*) return 0 ;;
     esac
-    GRUND="Ceph ist nicht gesund: ${zustand:-keine Antwort}"
+    because "Ceph is not healthy: ${health:-no answer}" "Ceph ist nicht gesund: ${health:-keine Antwort}"
     return 1
 }
 
 zfs_ok() {
-    hat zpool || return 0
-    zustand=$(timeout 60 zpool status -x 2>&1)
-    case $zustand in
+    has zpool || return 0
+    health=$(timeout 60 zpool status -x 2>&1)
+    case $health in
         *"all pools are healthy"*|*"no pools available"*) return 0 ;;
     esac
-    GRUND="ZFS meldet ein Problem oder ein laufendes Resilvering"
+    because "ZFS reports a problem or a running resilver" \
+        "ZFS meldet ein Problem oder ein laufendes Resilvering"
     return 1
 }
 
 san_ok() {
-    # iSCSI/SAN: eingebundene Block-Speicher müssen erreichbar sein
-    if hat pvesm; then
-        weg=$(timeout 120 pvesm status 2>/dev/null |
-            awk '$2 ~ /^(iscsi|iscsidirect|lvm|zfs)$/ && $3 == "inactive" { print $1 }')
-        if [ -n "$weg" ]; then
-            GRUND="Speicher nicht erreichbar: $(printf '%s' "$weg" | tr '\n' ' ')"
+    # iSCSI/SAN: block storages in use must be reachable
+    if has pvesm; then
+        gone=$(timeout 120 pvesm status 2>/dev/null |
+            awk '$2 ~ /^(iscsi|iscsidirect|lvm|zfs)$/ && $3 == "inactive" { print $1 }' | tr '\n' ' ')
+        if [ -n "$gone" ]; then
+            because "Storage not reachable: $gone" "Speicher nicht erreichbar: $gone"
             return 1
         fi
     fi
-    # Multipath: kein Pfad darf ausgefallen sein
-    if hat multipath && timeout 60 multipath -ll 2>/dev/null |
+    # Multipath: no path may have failed
+    if has multipath && timeout 60 multipath -ll 2>/dev/null |
         grep -Eqw 'failed|faulty'; then
-        GRUND="Mindestens ein Multipath-Pfad ist ausgefallen"
+        because "At least one multipath path has failed" "Mindestens ein Multipath-Pfad ist ausgefallen"
         return 1
     fi
     return 0
 }
 
-# Gibt es das auf diesem Host überhaupt? Nur dann wird es angezeigt.
-vorhanden() {
+# Does this host have it at all? Only then it is shown.
+present() {
     case $1 in
-        cluster_ok) ist_cluster ;;
-        ceph_ok)    ist_ceph ;;
+        cluster_ok) is_cluster ;;
+        ceph_ok)    is_ceph ;;
         zfs_ok)
-            hat zpool || return 1
+            has zpool || return 1
             case $(timeout 60 zpool list -H 2>&1) in
                 *"no pools available"*) return 1 ;;
             esac ;;
         san_ok)
-            hat pvesm && timeout 120 pvesm status 2>/dev/null |
+            has pvesm && timeout 120 pvesm status 2>/dev/null |
                 awk '$2 ~ /^(iscsi|iscsidirect|lvm|zfs)$/ && $3 != "disabled" { f = 1 }
                      END { exit !f }' && return 0
-            hat multipath && [ -n "$(timeout 60 multipath -ll 2>/dev/null)" ] ;;
+            has multipath && [ -n "$(timeout 60 multipath -ll 2>/dev/null)" ] ;;
         *) return 0 ;;
     esac
 }
 
-host_typ() {
-    if hat pveversion && hat proxmox-backup-manager; then echo beide
-    elif hat pveversion; then echo pve
+host_type() {
+    if has pveversion && has proxmox-backup-manager; then echo both
+    elif has pveversion; then echo pve
     else echo pbs; fi
 }
 
-bereit() { cluster_ok && tasks_ok && ceph_ok && zfs_ok && san_ok; }
+ready() { cluster_ok && tasks_ok && ceph_ok && zfs_ok && san_ok; }
 
-# --- Clusterweite Sperre: immer nur ein Knoten startet neu ---------------------
+# --- Cluster-wide lock: only one node restarts at a time -----------------------
 
-sperre_holen() {
-    ist_cluster || return 0
-    if mkdir "$SPERRE" 2>/dev/null; then
-        printf '%s\n' "$KNOTEN" >"$SPERRE/knoten" && return 0
+lock_take() {
+    is_cluster || return 0
+    if mkdir "$LOCK" 2>/dev/null; then
+        printf '%s\n' "$NODE" >"$LOCK/node" && return 0
     fi
-    besitzer=$(cat "$SPERRE/knoten" 2>/dev/null)
-    [ "$besitzer" = "$KNOTEN" ] && return 0
-    GRUND="Neustart-Sperre belegt durch: ${besitzer:-unbekannt} ($SPERRE)"
+    owner=$(cat "$LOCK/node" 2>/dev/null)
+    [ "$owner" = "$NODE" ] && return 0
+    because "Restart lock held by ${owner:-unknown} ($LOCK)" \
+        "Neustart-Sperre belegt durch ${owner:-unbekannt} ($LOCK)"
     return 1
 }
 
-sperre_eigen() {
-    ist_cluster && [ "$(cat "$SPERRE/knoten" 2>/dev/null)" = "$KNOTEN" ]
+lock_mine() { is_cluster && [ "$(cat "$LOCK/node" 2>/dev/null)" = "$NODE" ]; }
+
+lock_release() {
+    lock_mine || return 0
+    rm -f "$LOCK/node" && rmdir "$LOCK"
 }
 
-sperre_freigeben() {
-    sperre_eigen || return 0
-    rm -f "$SPERRE/knoten" && rmdir "$SPERRE"
+# --- Ceph: noout only for this host --------------------------------------------
+
+noout_set() {
+    is_ceph && has_osds || return 0
+    mkdir -p "$STATE_DIR" && : >"$NOOUT_MARK" || return 1
+    timeout 30 ceph osd set-group noout "$NODE"
 }
 
-# --- Ceph: noout nur für diesen Host -------------------------------------------
-
-noout_setzen() {
-    ist_ceph && hat_osds || return 0
-    mkdir -p "$STATUS_DIR" && : >"$NOOUT_MERKER" || return 1
-    timeout 30 ceph osd set-group noout "$KNOTEN"
+noout_unset() {
+    [ -f "$NOOUT_MARK" ] || return 0
+    timeout 30 ceph osd unset-group noout "$NODE" && rm -f "$NOOUT_MARK"
 }
 
-noout_entfernen() {
-    [ -f "$NOOUT_MERKER" ] || return 0
-    timeout 30 ceph osd unset-group noout "$KNOTEN" && rm -f "$NOOUT_MERKER"
-}
+# --- Is a restart needed? ------------------------------------------------------
 
-# --- Ist ein Neustart nötig? ---------------------------------------------------
-
-neustart_noetig() {
+restart_needed() {
     if [ -f /run/reboot-required ]; then
-        log "[INFO] System meldet: Neustart erforderlich."
+        log "[INFO]" "The system asks for a restart." "System meldet: Neustart erforderlich."
         return 0
     fi
-    # Ein gepinnter Kernel hat Vorrang vor dem neuesten installierten
+    # A pinned kernel takes precedence over the newest installed one
     if [ -s /etc/kernel/proxmox-boot-pin ]; then
-        soll=$(cat /etc/kernel/proxmox-boot-pin)
+        wanted=$(cat /etc/kernel/proxmox-boot-pin)
     else
-        soll=$(ls -v /boot/vmlinuz-*-pve 2>/dev/null | tail -n 1 | sed 's/.*vmlinuz-//')
+        # shellcheck disable=SC2012
+        wanted=$(ls -v /boot/vmlinuz-*-pve 2>/dev/null | tail -n 1 | sed 's/.*vmlinuz-//')
     fi
-    ist=$(uname -r)
-    [ -n "$soll" ] && [ "$soll" != "$ist" ] || return 1
-    log "[INFO] Kernel läuft: $ist, vorgesehen: $soll"
+    current=$(uname -r)
+    [ -n "$wanted" ] && [ "$wanted" != "$current" ] || return 1
+    log "[INFO]" "Kernel running: $current, wanted: $wanted" "Kernel läuft: $current, vorgesehen: $wanted"
     return 0
 }
 
-# --- Betriebsarten -------------------------------------------------------------
+# --- Modes ---------------------------------------------------------------------
 
-pruefen() {
-    fehler=0
-    for p in cluster_ok tasks_ok ceph_ok zfs_ok san_ok; do
-        vorhanden "$p" || continue
-        if "$p"; then log "[OK]     $p"; else log "[FEHLER] $p: $GRUND"; fehler=1; fi
+check() {
+    failed=0
+    for c in cluster_ok tasks_ok ceph_ok zfs_ok san_ok; do
+        present "$c" || continue
+        if "$c"; then
+            log "[OK]" "$c" "$c"
+        else
+            log "[ERROR]" "$c: $REASON_EN" "$c: $REASON_DE"
+            failed=1
+        fi
     done
-    neustart_noetig || log "[INFO] Kein Neustart nötig."
-    return "$fehler"
+    restart_needed || log "[INFO]" "No restart needed." "Kein Neustart nötig."
+    return "$failed"
 }
 
-nach_neustart() {
-    [ -f "$NOOUT_MERKER" ] || ist_cluster || return 0
+after_restart() {
+    [ -f "$NOOUT_MARK" ] || is_cluster || return 0
     i=0
-    while [ "$i" -lt "$WARTEN_MIN" ]; do
+    while [ "$i" -lt "$WAIT_MIN" ]; do
         if cluster_ok; then
-            [ -f "$NOOUT_MERKER" ] || sperre_eigen || return 0
-            if noout_entfernen && sperre_freigeben; then
-                log "[INFO] Knoten ist zurück, Sperre freigegeben."
+            [ -f "$NOOUT_MARK" ] || lock_mine || return 0
+            if noout_unset && lock_release; then
+                log "[INFO]" "The node is back, lock released." "Knoten ist zurück, Sperre freigegeben."
                 return 0
             fi
         fi
         i=$((i + 1))
         sleep 60
     done
-    log "[FEHLER] Aufräumen nach dem Neustart gescheitert, bitte nachsehen."
+    log "[ERROR]" "Cleaning up after the restart failed, please have a look." \
+        "Aufräumen nach dem Neustart gescheitert, bitte nachsehen."
     return 1
 }
 
-aktualisieren() {
-    log "=== Starte Proxmox-Update auf $KNOTEN ==="
-    cluster_ok || { log "[FEHLER] $GRUND, Abbruch."; return 1; }
+update_host() {
+    log "===" "Updating $NODE" "Aktualisiere $NODE"
+    cluster_ok || { log "[ERROR]" "$REASON_EN, stopping." "$REASON_DE, Abbruch."; return 1; }
 
-    apt-get update -o APT::Update::Error-Mode=any ||
-        { log "[FEHLER] Paketlisten nicht aktualisiert, Abbruch."; return 1; }
+    apt-get update -o APT::Update::Error-Mode=any || {
+        log "[ERROR]" "Package lists not updated, stopping." "Paketlisten nicht aktualisiert, Abbruch."
+        return 1
+    }
 
     apt-get dist-upgrade -y \
         -o DPkg::Lock::Timeout=300 \
         -o Dpkg::Options::="--force-confdef" \
-        -o Dpkg::Options::="--force-confold" ||
-        { log "[FEHLER] Upgrade fehlgeschlagen, kein Neustart."; return 1; }
+        -o Dpkg::Options::="--force-confold" || {
+        log "[ERROR]" "Upgrade failed, no restart." "Upgrade fehlgeschlagen, kein Neustart."
+        return 1
+    }
 
-    apt-get autoremove -y || log "[WARNUNG] autoremove fehlgeschlagen."
+    apt-get autoremove -y || log "[WARN]" "autoremove failed." "autoremove fehlgeschlagen."
     apt-get clean
-    log "=== Update abgeschlossen ==="
+    log "===" "Update finished" "Update abgeschlossen"
 }
 
-neu_starten() {
+restart_host() {
     i=0
     while :; do
-        # Nach dem Holen der Sperre noch einmal prüfen
-        if bereit && sperre_holen; then
-            bereit && break
-            sperre_freigeben
+        # Check once more after taking the lock
+        if ready && lock_take; then
+            ready && break
+            lock_release
         fi
-        if [ "$i" -ge "$WARTEN_MIN" ]; then
-            log "[WARNUNG] Neustart verschoben: $GRUND"
+        if [ "$i" -ge "$WAIT_MIN" ]; then
+            log "[WARN]" "Restart postponed: $REASON_EN" "Neustart verschoben: $REASON_DE"
             return 75
         fi
-        [ "$i" -eq 0 ] && log "[INFO] Warte: $GRUND"
+        [ "$i" -eq 0 ] && log "[INFO]" "Waiting: $REASON_EN" "Warte: $REASON_DE"
         i=$((i + 1))
         sleep 60
     done
 
-    if ! noout_setzen; then
-        log "[FEHLER] Ceph noout nicht gesetzt, kein Neustart."
-        noout_entfernen
-        sperre_freigeben
+    if ! noout_set; then
+        log "[ERROR]" "Ceph noout not set, no restart." "Ceph noout nicht gesetzt, kein Neustart."
+        noout_unset
+        lock_release
         return 1
     fi
 
-    log "[INFO] Neustart wird eingeleitet."
+    log "[INFO]" "Restarting now." "Neustart wird eingeleitet."
     shutdown -r now && return 0
-    log "[FEHLER] shutdown fehlgeschlagen."
-    noout_entfernen
-    sperre_freigeben
+    log "[ERROR]" "shutdown failed." "shutdown fehlgeschlagen."
+    noout_unset
+    lock_release
     return 1
 }
 
-# --- Einstellungen -------------------------------------------------------------
+# --- Schedule ------------------------------------------------------------------
 
-konf_wert() { [ -f "$KONF" ] && sed -n "s/^$1=//p" "$KONF" | tail -n 1; }
-
-konf_laden() {
-    TAGE=$(konf_wert TAGE);         [ -n "$TAGE" ] || TAGE=Sun
-    ZEIT=$(konf_wert ZEIT);         [ -n "$ZEIT" ] || ZEIT=03:00
-    NEUSTART=$(konf_wert NEUSTART); [ -n "$NEUSTART" ] || NEUSTART=ja
-    RHYTHMUS=$(konf_wert RHYTHMUS); [ -n "$RHYTHMUS" ] || RHYTHMUS=woche
-    CT=$(konf_wert CT);             [ -n "$CT" ] || CT=nein
-    CT_LISTE=$(konf_wert CT_LISTE)
-    CT_OHNE_SNAP=$(konf_wert CT_OHNE_SNAP); [ -n "$CT_OHNE_SNAP" ] || CT_OHNE_SNAP=nein
-}
-
-konf_schreiben() {
-    printf '%s=%s\n' TAGE "$TAGE" ZEIT "$ZEIT" RHYTHMUS "$RHYTHMUS" NEUSTART "$NEUSTART" \
-        CT "$CT" CT_LISTE "$CT_LISTE" CT_OHNE_SNAP "$CT_OHNE_SNAP" >"$KONF.neu" &&
-        mv "$KONF.neu" "$KONF"
-}
-
-zeit_gueltig() {
+time_valid() {
     case $1 in
         [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) return 0 ;;
     esac
     return 1
 }
 
-tage_gueltig() {
+days_valid() {
     [ -n "$1" ] || return 1
     rest=$1,
     while [ -n "$rest" ]; do
@@ -325,57 +374,63 @@ tage_gueltig() {
     done
 }
 
-rhythmus_text() {
+rhythm_text() {
     case $1 in
-        woche) echo "jede Woche" ;;
-        zwei)  echo "1. und 3. Woche im Monat" ;;
-        monat) echo "1. Woche im Monat" ;;
+        weekly)  m "every week" "jede Woche" ;;
+        twice)   m "1st and 3rd week of the month" "1. und 3. Woche im Monat" ;;
+        monthly) m "1st week of the month" "1. Woche im Monat" ;;
         *) return 1 ;;
     esac
 }
 
-kalender() {
-    case $RHYTHMUS in
-        zwei)  echo "$TAGE *-*-01..07,15..21 $ZEIT:00" ;;
-        monat) echo "$TAGE *-*-01..07 $ZEIT:00" ;;
-        *)     echo "$TAGE *-*-* $ZEIT:00" ;;
+calendar() {
+    case $RHYTHM in
+        twice)   echo "$DAYS *-*-01..07,15..21 $TIME:00" ;;
+        monthly) echo "$DAYS *-*-01..07 $TIME:00" ;;
+        *)       echo "$DAYS *-*-* $TIME:00" ;;
     esac
 }
 
-tage_deutsch() {
-    printf '%s' "$1" | sed 's/Mon/Mo/;s/Tue/Di/;s/Wed/Mi/;s/Thu/Do/;s/Fri/Fr/;s/Sat/Sa/;s/Sun/So/;s/,/, /g'
+days_text() {
+    if [ "$L" = de ]; then
+        printf '%s' "$1" | sed 's/Mon/Mo/;s/Tue/Di/;s/Wed/Mi/;s/Thu/Do/;s/Fri/Fr/;s/Sat/Sa/;s/Sun/So/;s/,/, /g'
+    else
+        printf '%s' "$1" | sed 's/,/, /g'
+    fi
 }
 
-# --- Einrichten und Entfernen --------------------------------------------------
+yes_no() { if [ "$1" = yes ]; then m yes ja; else m no nein; fi; }
 
-# Dienste, die Update und Aufräumen brauchen
-dienste_anlegen() {
-    if ! [ "$0" -ef "$ZIEL" ]; then
-        install -m 755 "$0" "$ZIEL" || return 1
+# --- Install and uninstall -----------------------------------------------------
+
+# Services needed for the update and for cleaning up
+units_core() {
+    if ! [ "$0" -ef "$SELF" ]; then
+        install -m 755 "$0" "$SELF" || return 1
     fi
 
     cat >"$UNITS/pve-auto-update.service" <<EOF || return 1
 [Unit]
-Description=Proxmox: automatische Updates
+Description=Proxmox Auto-Update: update run
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$ZIEL --lauf
+ExecStart=$SELF --run
 SuccessExitStatus=75
 EOF
 
-    # Type=exec, damit das Warten auf den Cluster den Systemstart nicht aufhält
+    # Type=exec, so that waiting for the cluster does not hold up the boot
     cat >"$UNITS/pve-auto-update-boot.service" <<EOF || return 1
 [Unit]
-Description=Proxmox: Aufräumen nach automatischem Neustart
+Description=Proxmox Auto-Update: clean up after a restart
 After=network-online.target pve-cluster.service corosync.service
 Wants=network-online.target
 
 [Service]
 Type=exec
-ExecStart=$ZIEL --nach-neustart
+ExecStart=$SELF --after-restart
 
 [Install]
 WantedBy=multi-user.target
@@ -384,16 +439,43 @@ EOF
     systemctl daemon-reload && systemctl enable pve-auto-update-boot.service
 }
 
-# Übernimmt TAGE, ZEIT, RHYTHMUS und NEUSTART und schaltet den Zeitplan ein
-zeitplan_setzen() {
-    dienste_anlegen || return 1
-    konf_schreiben || return 1
-    cat >"$UNITS/pve-auto-update.timer" <<EOF || return 1
+# Looks for a new version once a day
+units_news() {
+    cat >"$UNITS/pve-auto-update-news.service" <<EOF || return 1
 [Unit]
-Description=Zeitplan für automatische Proxmox-Updates
+Description=Proxmox Auto-Update: look for a new version
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$SELF --news
+EOF
+    cat >"$UNITS/pve-auto-update-news.timer" <<EOF || return 1
+[Unit]
+Description=Proxmox Auto-Update: look for a new version once a day
 
 [Timer]
-OnCalendar=$(kalender)
+OnCalendar=*-*-* 08:00:00
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload && systemctl enable --now pve-auto-update-news.timer
+}
+
+# Takes over DAYS, TIME, RHYTHM and RESTART and switches the schedule on
+schedule_on() {
+    units_core || return 1
+    conf_save || return 1
+    cat >"$UNITS/pve-auto-update.timer" <<EOF || return 1
+[Unit]
+Description=Proxmox Auto-Update: schedule
+
+[Timer]
+OnCalendar=$(calendar)
 Persistent=false
 
 [Install]
@@ -402,41 +484,41 @@ EOF
     systemctl daemon-reload &&
         systemctl enable pve-auto-update.timer &&
         systemctl restart pve-auto-update.timer || return 1
-    rm -f "$ALT_CRON"
+    rm -f "$OLD_CRON"
 }
 
-zeitplan_aus() {
+schedule_off() {
     [ -f "$UNITS/pve-auto-update.timer" ] || return 0
     systemctl disable --now pve-auto-update.timer
 }
 
-# Die Webseite läuft ohne root-Rechte. Befehle gehen über einen Socket an
-# "--anfrage", das nur eine feste Liste geprüfter Befehle annimmt.
-web_anlegen() {
-    if hat pveversion; then
+# The web server runs without root rights. Commands go through a socket to
+# "--request", which only accepts a fixed list of validated commands.
+units_web() {
+    if has pveversion; then
         api=8006
-        zert=/etc/pve/local/pveproxy-ssl.pem; key=/etc/pve/local/pveproxy-ssl.key
-        if ! [ -f "$zert" ] || ! [ -f "$key" ]; then
-            zert=/etc/pve/local/pve-ssl.pem; key=/etc/pve/local/pve-ssl.key
+        cert=/etc/pve/local/pveproxy-ssl.pem; key=/etc/pve/local/pveproxy-ssl.key
+        if ! [ -f "$cert" ] || ! [ -f "$key" ]; then
+            cert=/etc/pve/local/pve-ssl.pem; key=/etc/pve/local/pve-ssl.key
         fi
     else
         api=8007
-        zert=/etc/proxmox-backup/proxy.pem; key=/etc/proxmox-backup/proxy.key
+        cert=/etc/proxmox-backup/proxy.pem; key=/etc/proxmox-backup/proxy.key
     fi
-    [ -f "$zert" ] && [ -f "$key" ] || { echo "Zertifikat fehlt: $zert" >&2; return 1; }
-    [ -f "$WEB" ] || { echo "Weboberfläche fehlt: $WEB" >&2; return 1; }
+    [ -f "$cert" ] && [ -f "$key" ] || { m "Certificate missing: $cert" "Zertifikat fehlt: $cert" >&2; return 1; }
+    [ -f "$WEB" ] || { m "Web interface missing: $WEB" "Weboberfläche fehlt: $WEB" >&2; return 1; }
 
-    id "$WEB_NUTZER" >/dev/null 2>&1 ||
+    id "$WEB_USER" >/dev/null 2>&1 ||
         useradd --system --no-create-home --home-dir /nonexistent \
-            --shell /usr/sbin/nologin "$WEB_NUTZER" || return 1
+            --shell /usr/sbin/nologin "$WEB_USER" || return 1
 
     cat >"$UNITS/pve-auto-update-cmd.socket" <<EOF || return 1
 [Unit]
-Description=Proxmox Auto-Update: Befehle der Weboberfläche
+Description=Proxmox Auto-Update: commands of the web interface
 
 [Socket]
 ListenStream=/run/pve-auto-update.sock
-SocketUser=$WEB_NUTZER
+SocketUser=$WEB_USER
 SocketMode=0600
 Accept=yes
 MaxConnections=8
@@ -447,31 +529,31 @@ EOF
 
     cat >"$UNITS/pve-auto-update-cmd@.service" <<EOF || return 1
 [Unit]
-Description=Proxmox Auto-Update: Befehl ausführen
+Description=Proxmox Auto-Update: run a command
 CollectMode=inactive-or-failed
 
 [Service]
 Type=exec
-ExecStart=$ZIEL --anfrage
+ExecStart=$SELF --request
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
 EOF
 
-    # RuntimeMaxSec: einmal täglich neu, damit ein erneuertes Zertifikat ankommt
+    # RuntimeMaxSec: restarts once a day to pick up a renewed certificate
     cat >"$UNITS/pve-auto-update-web.service" <<EOF || return 1
 [Unit]
-Description=Proxmox Auto-Update: Weboberfläche
+Description=Proxmox Auto-Update: web interface
 After=network-online.target pve-cluster.service pve-auto-update-cmd.socket
 Wants=network-online.target
 Requires=pve-auto-update-cmd.socket
 StartLimitIntervalSec=0
 
 [Service]
-User=$WEB_NUTZER
+User=$WEB_USER
 ExecStart=/usr/bin/python3 -I $WEB --port $WEB_PORT --api $api
-LoadCredential=zert:$zert
+LoadCredential=cert:$cert
 LoadCredential=key:$key
 Restart=always
 RestartSec=5
@@ -508,113 +590,187 @@ EOF
         systemctl restart pve-auto-update-web.service
 }
 
-installieren() {
-    if ! dienste_anlegen || ! web_anlegen; then
-        echo "Installation fehlgeschlagen." >&2
+install_all() {
+    # Settings of version 0.1.0: write them with the new names
+    if [ -n "$(conf_raw TAGE)" ]; then conf_load; conf_save || return 1; fi
+    if ! units_core || ! units_news || ! units_web; then
+        m "Installation failed." "Installation fehlgeschlagen." >&2
         return 1
     fi
-    echo "Fertig. Weboberfläche: https://$(uname -n):$WEB_PORT"
+    m "Done. Web interface: https://$(uname -n):$WEB_PORT" "Fertig. Weboberfläche: https://$(uname -n):$WEB_PORT"
 }
 
-update_laeuft() {
+update_running() {
     case $(systemctl show -p ActiveState --value pve-auto-update.service) in
         active|activating|reloading) return 0 ;;
     esac
     return 1
 }
 
-entfernen() {
-    if update_laeuft; then
-        GRUND="Es läuft gerade ein Update"
+uninstall() {
+    if update_running; then
+        because "An update is running" "Es läuft gerade ein Update"
         return 1
     fi
-    if ! noout_entfernen || ! sperre_freigeben; then
-        GRUND="Sperre oder Ceph noout ließ sich nicht aufheben"
+    if ! noout_unset || ! lock_release; then
+        because "The lock or Ceph noout could not be removed" "Sperre oder Ceph noout ließ sich nicht aufheben"
         return 1
     fi
-    for u in pve-auto-update.timer pve-auto-update-boot.service pve-auto-update-web.service \
+    for u in pve-auto-update.timer pve-auto-update-news.timer pve-auto-update-boot.service pve-auto-update-web.service \
         pve-auto-update-cmd.socket; do
         [ -f "$UNITS/$u" ] && systemctl disable --now "$u"
     done
     rm -f "$UNITS/pve-auto-update.service" "$UNITS/pve-auto-update.timer" \
         "$UNITS/pve-auto-update-boot.service" "$UNITS/pve-auto-update-web.service" \
         "$UNITS/pve-auto-update-cmd.socket" "$UNITS/pve-auto-update-cmd@.service" \
-        "$KONF" "$ALT_CRON" "$ZIEL"
-    rm -rf "${WEB%/*}" "$STATUS_DIR"
-    if id "$WEB_NUTZER" >/dev/null 2>&1; then userdel "$WEB_NUTZER"; fi
+        "$UNITS/pve-auto-update-news.service" "$UNITS/pve-auto-update-news.timer" \
+        "$CONF" "$OLD_CRON" "$SELF"
+    rm -rf "${WEB%/*}" "$STATE_DIR"
+    if id "$WEB_USER" >/dev/null 2>&1; then userdel "$WEB_USER"; fi
     systemctl daemon-reload
 }
 
-# --- Alte Cron-Einträge finden, die ebenfalls ein Upgrade starten --------------
+# --- New versions of this tool -------------------------------------------------
 
-ist_upgrade_zeile() (
+# Prints the newer version, if one is known
+new_version() {
+    known=$(cat "$STATE_DIR/newest" 2>/dev/null)
+    [ -n "$known" ] && [ "$known" != "$VERSION" ] &&
+        [ "$(printf '%s\n' "$VERSION" "$known" | sort -V | tail -n 1)" = "$known" ] &&
+        printf '%s\n' "$known"
+}
+
+# Only reads the version number. Nothing is installed and nothing is sent.
+news() {
+    conf_load
+    [ "$NEWS" = yes ] || return 0
+    url=https://raw.githubusercontent.com/$REPO/main/pve-auto-update.sh
+    if has curl; then
+        source=$(curl -fsS --proto '=https' --max-time 60 --max-filesize 1000000 "$url" 2>/dev/null)
+    else
+        source=$(wget -q --https-only --timeout=60 --tries=1 -O - "$url" 2>/dev/null)
+    fi
+    newest=$(printf '%s\n' "$source" | sed -n 's/^VERSION=\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\)$/\1/p' | head -n 1)
+    if [ -z "$newest" ]; then
+        log "[INFO]" "Could not look for a new version." "Suche nach einer neuen Version nicht möglich."
+        return 0
+    fi
+    mkdir -p "$STATE_DIR" && printf '%s\n' "$newest" >"$STATE_DIR/newest" || return 1
+    newest=$(new_version) || return 0
+    log "[INFO]" "Version $newest is available." "Version $newest ist verfügbar."
+    [ "$(cat "$STATE_DIR/told" 2>/dev/null)" = "$newest" ] && return 0
+    tell_root "$(m "Proxmox Auto-Update $newest is available" "Proxmox Auto-Update $newest ist verfügbar")" "$(m \
+"A new version of Proxmox Auto-Update is available for $NODE.
+
+Installed: $VERSION
+New:       $newest
+Changes:   https://github.com/$REPO/blob/main/CHANGELOG.md
+
+To update, run as root on $NODE. Your settings are kept:" \
+"Für $NODE gibt es eine neue Version von Proxmox Auto-Update.
+
+Installiert: $VERSION
+Neu:         $newest
+Änderungen:  https://github.com/$REPO/blob/main/CHANGELOG.md
+
+Zum Aktualisieren als root auf $NODE ausführen. Die Einstellungen bleiben:")
+
+sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)\"" &&
+        printf '%s\n' "$newest" >"$STATE_DIR/told"
+}
+
+# Mail to root. Proxmox passes it on to the notification targets set up there.
+tell_root() {
+    has sendmail || return 1
+    {
+        printf 'To: root\nSubject: =?UTF-8?B?%s?=\n' "$(printf '%s' "$1" | base64 -w 0)"
+        printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n'
+        printf 'Content-Transfer-Encoding: 8bit\n\n%s\n' "$2"
+    } | sendmail -i root
+}
+
+# --- Old cron entries that start an upgrade as well ----------------------------
+
+is_upgrade_line() (
     set -f
     case $1 in
         \#*|'') exit 1 ;;
-        *dist-upgrade*|*full-upgrade*|*"$ZIEL"*) exit 0 ;;
+        *dist-upgrade*|*full-upgrade*|*"$SELF"*) exit 0 ;;
     esac
-    for wort in $1; do
-        case $wort in
-            /*) [ -f "$wort" ] && grep -IEq '(dist|full)-upgrade' "$wort" && exit 0 ;;
+    for word in $1; do
+        case $word in
+            /*) [ -f "$word" ] && grep -IEq '(dist|full)-upgrade' "$word" && exit 0 ;;
         esac
     done
     exit 1
 )
 
-upgrade_zeilen() {
-    while IFS= read -r zeile; do
-        ist_upgrade_zeile "$zeile" && printf '%s\n' "$zeile"
+upgrade_lines() {
+    while IFS= read -r line; do
+        is_upgrade_line "$line" && printf '%s\n' "$line"
     done
     return 0
 }
 
-crontab_stilllegen() {
-    sicherung=/root/crontab-sicherung-$(date +%Y%m%d-%H%M%S)
-    crontab -l >"$sicherung" || return 1
-    while IFS= read -r zeile || [ -n "$zeile" ]; do
-        if ist_upgrade_zeile "$zeile"; then
-            printf '#%s\n' "$zeile"
+crontab_disable() {
+    backup=/root/crontab-backup-$(date +%Y%m%d-%H%M%S)
+    crontab -l >"$backup" || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        if is_upgrade_line "$line"; then
+            printf '#%s\n' "$line"
         else
-            printf '%s\n' "$zeile"
+            printf '%s\n' "$line"
         fi
-    done <"$sicherung" | crontab -
+    done <"$backup" | crontab -
 }
 
-crontab_alt() { crontab -l 2>/dev/null | upgrade_zeilen; }
+crontab_old() { crontab -l 2>/dev/null | upgrade_lines; }
 
-alte_eintraege() {
-    alt=$(crontab_alt)
-    if [ -n "$alt" ] && frage "Alter Cron-Eintrag" \
+old_entries() {
+    old=$(crontab_old)
+    if [ -n "$old" ] && ask "$(m "Old cron entry" "Alter Cron-Eintrag")" "$(m \
+"The crontab of root already starts an update:
+
+$old
+
+Comment it out, so that not both run?
+The old crontab is saved in /root before." \
 "In der crontab von root steht schon ein Update:
 
-$alt
+$old
 
 Soll ich ihn auskommentieren, damit nicht beides läuft?
-Die alte crontab wird vorher in /root gesichert."; then
-        crontab_stilllegen || meldung "Fehler" "Die crontab ließ sich nicht ändern."
+Die alte crontab wird vorher in /root gesichert.")"; then
+        crontab_disable || say "$(m Error Fehler)" \
+            "$(m "The crontab could not be changed." "Die crontab ließ sich nicht ändern.")"
     fi
-    andere=$(for f in /etc/crontab /etc/cron.d/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
+    others=$(for f in /etc/crontab /etc/cron.d/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
         [ -f "$f" ] || continue
-        # Gehört zu Debian und upgradet von sich aus nichts
+        # Belongs to Debian and does not upgrade anything by itself
         [ "$f" = /etc/cron.daily/apt-compat ] && continue
-        [ -n "$(upgrade_zeilen <"$f")" ] && printf '%s\n' "$f"
+        [ -n "$(upgrade_lines <"$f")" ] && printf '%s\n' "$f"
     done)
-    [ -z "$andere" ] || meldung "Bitte prüfen" \
+    [ -z "$others" ] || say "$(m "Please check" "Bitte prüfen")" "$(m \
+"An upgrade seems to be started here too:
+
+$others
+
+This was not changed." \
 "Auch hier scheint ein Upgrade gestartet zu werden:
 
-$andere
+$others
 
-Das habe ich nicht angefasst."
+Das habe ich nicht angefasst.")"
 }
 
-# --- LXC-Container ----------------------------------------------------------------
+# --- LXC containers ------------------------------------------------------------
 
-ct_wert() { sed -n "/^\\[/q;s/^$2: *//p" "/etc/pve/lxc/$1.conf" 2>/dev/null | head -n 1; }
+ct_value() { sed -n "/^\\[/q;s/^$2: *//p" "/etc/pve/lxc/$1.conf" 2>/dev/null | head -n 1; }
 
-# Läuft im Container. Es zählt, welche Paketverwaltung da ist, nicht der Name
-# des Systems. So klappt es auch bei AlmaLinux, Rocky und anderen Ablegern.
+# Runs inside the container. What counts is the package manager found there, not
+# the name of the system. So it also works for AlmaLinux, Rocky and others.
 # shellcheck disable=SC2016
-CT_BEFEHL='
+CT_COMMAND='
 if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -o APT::Update::Error-Mode=any &&
@@ -634,7 +790,7 @@ elif command -v zypper >/dev/null 2>&1; then
         zypper --non-interactive update
     fi
     rc=$?
-    # 102 und 103 heißen: erfolgreich, Neustart oder zweiter Lauf empfohlen
+    # 102 and 103 mean: successful, restart or second run recommended
     case $rc in 102|103) exit 0 ;; *) exit $rc ;; esac
 elif command -v pacman >/dev/null 2>&1; then
     pacman -Syu --noconfirm
@@ -642,80 +798,84 @@ else
     exit 90
 fi'
 
-# Neuen Snapshot anlegen, danach die älteren eigenen löschen
+# Take a new snapshot, then delete the older ones of this tool
 ct_snapshot() {
-    neu=autoupdate_$(date +%Y%m%d_%H%M%S)
-    pct snapshot "$1" "$neu" --description "Vor automatischem Update" || return 1
-    pct listsnapshot "$1" | grep -o 'autoupdate_[0-9]\{8\}_[0-9]\{6\}' | grep -vx "$neu" |
-        while IFS= read -r altsnap; do
-            pct delsnapshot "$1" "$altsnap" </dev/null ||
-                log "[WARNUNG] Container $1: alter Snapshot $altsnap nicht gelöscht."
+    new=autoupdate_$(date +%Y%m%d_%H%M%S)
+    pct snapshot "$1" "$new" --description "Before automatic update" || return 1
+    pct listsnapshot "$1" | grep -o 'autoupdate_[0-9]\{8\}_[0-9]\{6\}' | grep -vx "$new" |
+        while IFS= read -r oldsnap; do
+            pct delsnapshot "$1" "$oldsnap" </dev/null ||
+                log "[WARN]" "Container $1: old snapshot $oldsnap not deleted." \
+                    "Container $1: alter Snapshot $oldsnap nicht gelöscht."
         done
 }
 
-# Rückgabe: 0 = aktualisiert, 1 = Fehler, 2 = übersprungen
-ct_aktualisieren() {
+# Returns 0 = updated, 1 = error, 2 = skipped
+ct_update() {
     if [ "$(pct status "$1" 2>/dev/null)" != "status: running" ]; then
-        log "[INFO] Container $1 läuft hier nicht, übersprungen."
+        log "[INFO]" "Container $1 is not running here, skipped." "Container $1 läuft hier nicht, übersprungen."
         return 2
     fi
-    sperrgrund=$(ct_wert "$1" lock)
-    if [ -n "$sperrgrund" ]; then
-        log "[WARNUNG] Container $1 ist gesperrt ($sperrgrund), übersprungen."
+    ct_lock=$(ct_value "$1" lock)
+    if [ -n "$ct_lock" ]; then
+        log "[WARN]" "Container $1 is locked ($ct_lock), skipped." "Container $1 ist gesperrt ($ct_lock), übersprungen."
         return 2
     fi
-    log "--- Container $1 ($(ct_wert "$1" hostname)) ---"
+    name=$(ct_value "$1" hostname)
+    log "---" "Container $1 ($name)" "Container $1 ($name)"
     if ! ct_snapshot "$1"; then
-        if [ "$CT_OHNE_SNAP" != ja ]; then
-            log "[WARNUNG] Container $1: kein Snapshot möglich, übersprungen."
+        if [ "$CT_NO_SNAP" != yes ]; then
+            log "[WARN]" "Container $1: snapshot not possible, skipped." \
+                "Container $1: kein Snapshot möglich, übersprungen."
             return 2
         fi
-        log "[WARNUNG] Container $1: kein Snapshot möglich, Update läuft trotzdem."
+        log "[WARN]" "Container $1: snapshot not possible, updating anyway." \
+            "Container $1: kein Snapshot möglich, Update läuft trotzdem."
     fi
-    timeout 1800 pct exec "$1" -- sh -c "$CT_BEFEHL" </dev/null
+    timeout 1800 pct exec "$1" -- sh -c "$CT_COMMAND" </dev/null
     rc=$?
     case $rc in
         0)  ;;
-        90) log "[WARNUNG] Container $1: keine bekannte Paketverwaltung, übersprungen."
+        90) log "[WARN]" "Container $1: no known package manager, skipped." \
+                "Container $1: keine bekannte Paketverwaltung, übersprungen."
             return 2 ;;
-        *)  log "[FEHLER] Container $1: Update fehlgeschlagen (Code $rc)."
+        *)  log "[ERROR]" "Container $1: update failed (code $rc)." \
+                "Container $1: Update fehlgeschlagen (Code $rc)."
             return 1 ;;
     esac
     if [ "$(pct status "$1" 2>/dev/null)" != "status: running" ]; then
-        log "[FEHLER] Container $1 läuft nach dem Update nicht mehr."
+        log "[ERROR]" "Container $1 no longer runs after the update." "Container $1 läuft nach dem Update nicht mehr."
         return 1
     fi
-    log "[INFO] Container $1 aktualisiert."
+    log "[INFO]" "Container $1 updated." "Container $1 aktualisiert."
 }
 
-# Setzt CT_ERGEBNIS. Ein Fehler hier hält das Host-Update nicht auf.
-container_aktualisieren() {
-    CT_ERGEBNIS=
-    [ "$CT" = ja ] && [ -n "$CT_LISTE" ] && hat pct || return 0
-    ct_gut=0 ct_weg=0 ct_schlecht=
-    for id in $(printf '%s' "$CT_LISTE" | tr , ' '); do
-        ct_aktualisieren "$id"
+# Sets CT_RESULT_EN and CT_RESULT_DE. An error here does not stop the host update.
+ct_update_all() {
+    [ "$CT" = yes ] && [ -n "$CT_LIST" ] && has pct || return 0
+    good=0 skipped=0 bad=
+    for id in $(printf '%s' "$CT_LIST" | tr , ' '); do
+        ct_update "$id"
         case $? in
-            0) ct_gut=$((ct_gut + 1)) ;;
-            2) ct_weg=$((ct_weg + 1)) ;;
-            *) ct_schlecht="$ct_schlecht $id" ;;
+            0) good=$((good + 1)) ;;
+            2) skipped=$((skipped + 1)) ;;
+            *) bad="$bad $id" ;;
         esac
     done
-    CT_ERGEBNIS=". Container: $ct_gut aktualisiert, $ct_weg übersprungen"
-    [ -z "$ct_schlecht" ] || CT_ERGEBNIS="$CT_ERGEBNIS, Fehler bei$ct_schlecht"
-    log "[INFO] ${CT_ERGEBNIS#. }"
+    CT_RESULT_EN=". Containers: $good updated, $skipped skipped${bad:+, error in$bad}"
+    CT_RESULT_DE=". Container: $good aktualisiert, $skipped übersprungen${bad:+, Fehler bei$bad}"
+    log "[INFO]" "${CT_RESULT_EN#. }" "${CT_RESULT_DE#. }"
 }
 
-# Je Container eine Zeile: CTDA=ID|Status|System|Name
-container_liste() {
-    hat pct || return 0
-    pct list 2>/dev/null | awk 'NR > 1 { print $1, $2 }' | while read -r id zustand; do
-        [ "$(ct_wert "$id" template)" = 1 ] && continue
-        printf 'CTDA=%s|%s|%s|%s\n' "$id" "$zustand" "$(ct_wert "$id" ostype)" "$(ct_wert "$id" hostname)"
+# One line per container: CTDATA=ID|status|system|name
+ct_data() {
+    pct list 2>/dev/null | awk 'NR > 1 { print $1, $2 }' | while read -r id status; do
+        [ "$(ct_value "$id" template)" = 1 ] && continue
+        printf 'CTDATA=%s|%s|%s|%s\n' "$id" "$status" "$(ct_value "$id" ostype)" "$(ct_value "$id" hostname)"
     done
 }
 
-ct_liste_gueltig() {
+ct_list_valid() {
     [ "$1" = - ] && return 0
     case $1 in
         *[!0-9,]*|,*|*,|*,,*) return 1 ;;
@@ -725,283 +885,333 @@ ct_liste_gueltig() {
     done
 }
 
-protokoll() {
+show_log() {
     journalctl -u pve-auto-update.service -u pve-auto-update-boot.service \
         -n 200 --no-pager -o cat 2>&1
 }
 
-# --- Befehle der Weboberfläche -------------------------------------------------
-# Eine Zeile hinein, Antwort heraus. Erste Zeile: "OK" oder "FEHLER <Grund>".
+# --- Commands of the web interface ---------------------------------------------
+# One line in: "<language> <command> ...". First line out: "OK" or "ERROR <reason>".
 
-status_ausgeben() {
-    konf_laden
-    aktiv=nein
-    naechster=
+show_status() {
+    conf_load
+    active=no
+    next=
     if systemctl is-active --quiet pve-auto-update.timer; then
-        aktiv=ja
-        naechster=$(systemctl show -p NextElapseUSecRealtime --value pve-auto-update.timer)
-        naechster=$(date -d "$naechster" +%s 2>/dev/null)
+        active=yes
+        next=$(systemctl show -p NextElapseUSecRealtime --value pve-auto-update.timer)
+        next=$(date -d "$next" +%s 2>/dev/null)
     fi
-    laeuft=nein; update_laeuft && laeuft=ja
-    cluster=nein; ist_cluster && cluster=ja
-    printf '%s=%s\n' VERSION "$VERSION" KNOTEN "$KNOTEN" TYP "$(host_typ)" AKTIV "$aktiv" NAECHSTER "$naechster" \
-        TAGE "$TAGE" ZEIT "$ZEIT" RHYTHMUS "$RHYTHMUS" NEUSTART "$NEUSTART" \
-        LAEUFT "$laeuft" CLUSTER "$cluster" \
-        LETZTER "$(cat "$STATUS_DIR/letzter-lauf" 2>/dev/null)"
-    crontab_alt | sed 's/^/ALTCRON=/'
-    if hat pct; then
-        printf '%s=%s\n' CT "$CT" CT_LISTE "$CT_LISTE" CT_OHNE_SNAP "$CT_OHNE_SNAP"
-        container_liste
+    busy=no; update_running && busy=yes
+    cluster=no; is_cluster && cluster=yes
+    last="$(sed -n 1p "$STATE_DIR/last-run" 2>/dev/null) $(sed -n "$(m 2 3)p" "$STATE_DIR/last-run" 2>/dev/null)"
+    printf '%s=%s\n' VERSION "$VERSION" NODE "$NODE" TYPE "$(host_type)" ACTIVE "$active" NEXT "$next" \
+        DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
+        RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
+        NEWS "$NEWS" NEWVERSION "$(new_version)"
+    crontab_old | sed 's/^/OLDCRON=/'
+    if has pct; then
+        printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
+        ct_data
     fi
 }
 
-anfrage() {
-    IFS= read -r zeile || return 1
+fail() { printf 'ERROR %s\n' "$(m "$1" "$2")"; }
+invalid() { fail "Invalid input" "Ungültige Eingabe"; }
+
+request() {
+    IFS= read -r line || return 1
     set -f
     # shellcheck disable=SC2086
-    set -- $zeile
+    set -- $line
     set +f
-    befehl=${1:-}
-    case $befehl in
-        status)    echo OK; status_ausgeben ;;
-        pruefen)   echo OK; pruefen || : ;;
-        protokoll) echo OK; protokoll ;;
-        setzen)
-            if [ $# -ne 5 ] || ! tage_gueltig "$2" || ! zeit_gueltig "$3" ||
-                ! rhythmus_text "$4" >/dev/null; then
-                echo "FEHLER Ungültige Eingabe"; return 0
+    case ${1:-} in
+        de|en) L=$1; shift ;;
+        *) invalid; return 0 ;;
+    esac
+    case ${1:-} in
+        status) echo OK; show_status ;;
+        check)  echo OK; check || : ;;
+        log)    echo OK; show_log ;;
+        set)
+            if [ $# -ne 5 ] || ! days_valid "$2" || ! time_valid "$3" || ! rhythm_text "$4" >/dev/null; then
+                invalid; return 0
             fi
-            case $5 in ja|nein) ;; *) echo "FEHLER Ungültige Eingabe"; return 0 ;; esac
-            konf_laden
-            TAGE=$2 ZEIT=$3 RHYTHMUS=$4 NEUSTART=$5
-            if zeitplan_setzen >&2; then echo OK; else echo "FEHLER Zeitplan nicht gespeichert"; fi ;;
-        container)
-            if [ $# -ne 4 ] || ! ct_liste_gueltig "$3"; then
-                echo "FEHLER Ungültige Eingabe"; return 0
-            fi
-            case $2,$4 in ja,ja|ja,nein|nein,ja|nein,nein) ;;
-                *) echo "FEHLER Ungültige Eingabe"; return 0 ;; esac
-            konf_laden
-            CT=$2 CT_LISTE=${3#-} CT_OHNE_SNAP=$4
-            if konf_schreiben >&2; then echo OK; else echo "FEHLER Auswahl nicht gespeichert"; fi ;;
-        aus)
-            if zeitplan_aus >&2; then echo OK; else echo "FEHLER Zeitplan nicht abgeschaltet"; fi ;;
-        starten)
-            if update_laeuft; then echo "FEHLER Es läuft bereits ein Update"
+            case $5 in yes|no) ;; *) invalid; return 0 ;; esac
+            conf_load
+            DAYS=$2 TIME=$3 RHYTHM=$4 RESTART=$5
+            if schedule_on >&2; then echo OK; else fail "Schedule not saved" "Zeitplan nicht gespeichert"; fi ;;
+        containers)
+            if [ $# -ne 4 ] || ! ct_list_valid "$3"; then invalid; return 0; fi
+            case $2,$4 in yes,yes|yes,no|no,yes|no,no) ;; *) invalid; return 0 ;; esac
+            conf_load
+            CT=$2 CT_LIST=${3#-} CT_NO_SNAP=$4
+            if conf_save >&2; then echo OK; else fail "Selection not saved" "Auswahl nicht gespeichert"; fi ;;
+        news)
+            case $#,${2:-} in 2,yes|2,no) ;; *) invalid; return 0 ;; esac
+            conf_load
+            NEWS=$2
+            if conf_save >&2; then echo OK; else fail "Setting not saved" "Einstellung nicht gespeichert"; fi ;;
+        off)
+            if schedule_off >&2; then echo OK
+            else fail "Schedule not switched off" "Zeitplan nicht abgeschaltet"; fi ;;
+        start)
+            if update_running; then fail "An update is already running" "Es läuft bereits ein Update"
             elif systemctl start --no-block pve-auto-update.service >&2; then echo OK
-            else echo "FEHLER Update nicht gestartet"; fi ;;
-        altcron)
-            if crontab_stilllegen >&2; then echo OK; else echo "FEHLER crontab nicht geändert"; fi ;;
-        entfernen)
-            # Eigener Dienst, weil dabei auch die Weboberfläche gestoppt wird
-            if update_laeuft; then echo "FEHLER Es läuft gerade ein Update"
-            elif systemd-run --quiet --collect --on-active=3 "$ZIEL" --entfernen >&2; then echo OK
-            else echo "FEHLER Entfernen nicht gestartet"; fi ;;
-        *) echo "FEHLER Unbekannter Befehl" ;;
+            else fail "Update not started" "Update nicht gestartet"; fi ;;
+        oldcron)
+            if crontab_disable >&2; then echo OK; else fail "crontab not changed" "crontab nicht geändert"; fi ;;
+        uninstall)
+            # As a unit of its own, because the web interface is stopped as well
+            if update_running; then fail "An update is running" "Es läuft gerade ein Update"
+            elif systemd-run --quiet --collect --on-active=3 "$SELF" --uninstall >&2; then echo OK
+            else fail "Removal not started" "Entfernen nicht gestartet"; fi ;;
+        *) invalid ;;
     esac
 }
 
-# --- Menü ----------------------------------------------------------------------
+# --- Menu ----------------------------------------------------------------------
 
-TITEL="Proxmox Auto-Update"
+TITLE="Proxmox Auto-Update"
 
-# LC_ALL=C würde die Umlaute im Menü zerstören
-wt()      { LC_ALL=C.UTF-8 whiptail --backtitle "$TITEL - $KNOTEN" "$@"; }
-wt_wahl() { wt "$@" 3>&1 1>&2 2>&3; }
-frage()   { wt --title "$1" --yes-button Ja --no-button Nein --yesno "$2" 18 76; }
+# LC_ALL=C would break the umlauts in the menu
+wt()      { LC_ALL=C.UTF-8 whiptail --backtitle "$TITLE - $NODE" "$@"; }
+wt_next() {
+    wt --ok-button "$(m Next Weiter)" --cancel-button "$(m Cancel Abbrechen)" "$@" 3>&1 1>&2 2>&3
+}
+ask()     { wt --title "$1" --yes-button "$(m Yes Ja)" --no-button "$(m No Nein)" --yesno "$2" 18 76; }
 
-an() { case ",$TAGE," in *",$1,"*) echo ON ;; *) echo OFF ;; esac; }
+on() { case ",$DAYS," in *",$1,"*) echo ON ;; *) echo OFF ;; esac; }
 
-meldung() {
-    # Mit Bildlauf liegt der Fokus auf dem Text, Enter greift dann erst nach Tab
+say() {
+    # With scrolling the focus is on the text, Enter only works after Tab
     if [ "$(printf '%s\n' "$2" | fold -w 70 | wc -l)" -gt 13 ]; then
-        wt --title "$1 (Pfeiltasten: blättern, Tab + Enter: schließen)" \
+        wt --title "$1 ($(m "arrow keys: scroll, Tab + Enter: close" "Pfeiltasten: blättern, Tab + Enter: schließen"))" \
             --scrolltext --msgbox "$2" 20 76
     else
         wt --title "$1" --msgbox "$2" 20 76
     fi
 }
 
-menue_zeitplan() {
-    neu=$(wt_wahl --title "Wochentage" --ok-button Weiter --cancel-button Abbrechen \
-        --separate-output --checklist \
-        "An welchen Tagen? (Leertaste wählt aus)" 16 60 7 \
-        Mon Montag "$(an Mon)" Tue Dienstag "$(an Tue)" Wed Mittwoch "$(an Wed)" \
-        Thu Donnerstag "$(an Thu)" Fri Freitag "$(an Fri)" Sat Samstag "$(an Sat)" \
-        Sun Sonntag "$(an Sun)") || return 0
-    if [ -z "$neu" ]; then
-        meldung "Kein Tag gewählt" "Bitte mindestens einen Wochentag auswählen."
+menu_schedule() {
+    new=$(wt_next --title "$(m Weekdays Wochentage)" --separate-output --checklist \
+        "$(m "On which days? (space selects)" "An welchen Tagen? (Leertaste wählt aus)")" 16 60 7 \
+        Mon "$(m Monday Montag)" "$(on Mon)" Tue "$(m Tuesday Dienstag)" "$(on Tue)" \
+        Wed "$(m Wednesday Mittwoch)" "$(on Wed)" Thu "$(m Thursday Donnerstag)" "$(on Thu)" \
+        Fri "$(m Friday Freitag)" "$(on Fri)" Sat "$(m Saturday Samstag)" "$(on Sat)" \
+        Sun "$(m Sunday Sonntag)" "$(on Sun)") || return 0
+    if [ -z "$new" ]; then
+        say "$(m "No day selected" "Kein Tag gewählt")" \
+            "$(m "Please select at least one weekday." "Bitte mindestens einen Wochentag auswählen.")"
         return 0
     fi
-    neu=$(printf '%s\n' "$neu" | paste -sd, -)
+    new=$(printf '%s\n' "$new" | paste -sd, -)
 
-    zeit=$ZEIT
+    at=$TIME
     while :; do
-        zeit=$(wt_wahl --title "Uhrzeit" --ok-button Weiter --cancel-button Abbrechen \
-            --inputbox "Um wie viel Uhr? (HH:MM, zum Beispiel 03:00)" 10 60 "$zeit") || return 0
-        zeit_gueltig "$zeit" && break
-        meldung "Ungültige Uhrzeit" "Bitte im Format HH:MM eingeben, zum Beispiel 03:00."
+        at=$(wt_next --title "$(m Time Uhrzeit)" --inputbox \
+            "$(m "At what time? (HH:MM, for example 03:00)" "Um wie viel Uhr? (HH:MM, zum Beispiel 03:00)")" \
+            10 60 "$at") || return 0
+        time_valid "$at" && break
+        say "$(m "Invalid time" "Ungültige Uhrzeit")" \
+            "$(m "Please enter it as HH:MM, for example 03:00." "Bitte im Format HH:MM eingeben, zum Beispiel 03:00.")"
     done
 
-    rhythmus=$(wt_wahl --title "Wie oft?" --ok-button Weiter --cancel-button Abbrechen \
-        --default-item "$RHYTHMUS" --menu "In welchen Wochen?" 12 60 3 \
-        woche "$(rhythmus_text woche)" \
-        zwei "$(rhythmus_text zwei)" \
-        monat "$(rhythmus_text monat)") || return 0
+    rhythm=$(wt_next --title "$(m "How often?" "Wie oft?")" --default-item "$RHYTHM" \
+        --menu "$(m "In which weeks?" "In welchen Wochen?")" 12 60 3 \
+        weekly "$(rhythm_text weekly)" \
+        twice "$(rhythm_text twice)" \
+        monthly "$(rhythm_text monthly)") || return 0
 
-    if frage "Neustart" \
-"Soll der Host nach dem Update automatisch neu starten, wenn es nötig ist?
-
-$(if hat pveversion; then
-    echo "Vorher wird geprüft, ob Cluster und Speicher in Ordnung sind und kein
-Backup läuft. Gäste, die nicht per HA umziehen, gehen dabei kurz aus."
-else
-    echo "Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup,
-keine Prüfung und keine Garbage Collection läuft."
-fi)"; then
-        reboot=ja
-    elif [ $? -eq 1 ]; then
-        reboot=nein
+    if has pveversion; then
+        note=$(m \
+"Before that, cluster and storage are checked, and that no backup is
+running. Guests that are not moved by HA are off for a short time." \
+"Vorher wird geprüft, ob Cluster und Speicher in Ordnung sind und kein
+Backup läuft. Gäste, die nicht per HA umziehen, gehen dabei kurz aus.")
     else
+        note=$(m \
+"Before that, the storage is checked, and that no backup, verification
+or garbage collection is running." \
+"Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup,
+keine Prüfung und keine Garbage Collection läuft.")
+    fi
+    ask "$(m Restart Neustart)" "$(m "Restart the host automatically after the update if needed?" \
+        "Soll der Host nach dem Update automatisch neu starten, wenn es nötig ist?")
+
+$note"
+    case $? in
+        0) restart=yes ;;
+        1) restart=no ;;
+        *) return 0 ;;
+    esac
+
+    ask "$(m "Apply?" "Übernehmen?")" "$(m \
+"Days:      $(days_text "$new")
+Time:      $at
+How often: $(rhythm_text "$rhythm")
+Restart:   $(yes_no "$restart") (only if needed)" \
+"Tage:      $(days_text "$new")
+Uhrzeit:   $at
+Rhythmus:  $(rhythm_text "$rhythm")
+Neustart:  $(yes_no "$restart") (nur bei Bedarf)")" || return 0
+
+    DAYS=$new TIME=$at RESTART=$restart RHYTHM=$rhythm
+    if ! output=$(schedule_on 2>&1); then
+        say "$(m Error Fehler)" "$(m "Setup failed:" "Einrichten fehlgeschlagen:")
+
+$output"
         return 0
     fi
+    old_entries
+    done_text=$(m "The schedule is active." "Der Zeitplan ist aktiv.")
+    if is_cluster; then
+        done_text="$done_text
 
-    frage "Übernehmen?" \
-"Tage:      $(tage_deutsch "$neu")
-Uhrzeit:   $zeit
-Rhythmus:  $(rhythmus_text "$rhythmus")
-Neustart:  $reboot (nur bei Bedarf)" || return 0
-
-    TAGE=$neu ZEIT=$zeit NEUSTART=$reboot RHYTHMUS=$rhythmus
-    if ! ausgabe=$(zeitplan_setzen 2>&1); then
-        meldung "Fehler" "Einrichten fehlgeschlagen:
-
-$ausgabe"
-        return 0
+$(m "This only applies to this node. Please set up the other nodes too." \
+    "Das gilt nur für diesen Knoten. Bitte auf den anderen Knoten auch einrichten.")"
     fi
-    alte_eintraege
-    hinweis=
-    ist_cluster && hinweis="
-
-Das gilt nur für diesen Knoten. Bitte auf den anderen Knoten auch einrichten."
-    meldung "Fertig" "Der Zeitplan ist aktiv.$hinweis"
+    say "$(m Done Fertig)" "$done_text"
 }
 
-menue_status() {
-    if systemctl is-active --quiet pve-auto-update.timer; then
-        meldung "Status" \
+menu_status() {
+    if ! systemctl is-active --quiet pve-auto-update.timer; then
+        say Status "$(m "No schedule is active." "Es ist kein Zeitplan aktiv.")"
+        return 0
+    fi
+    next=$(systemctl show -p NextElapseUSecRealtime --value pve-auto-update.timer)
+    say Status "$(m \
+"Schedule:  active
+Days:      $(days_text "$DAYS")
+Time:      $TIME
+How often: $(rhythm_text "$RHYTHM")
+Restart:   $(yes_no "$RESTART") (only if needed)
+Next:      $next" \
 "Zeitplan:  aktiv
-Tage:      $(tage_deutsch "$TAGE")
-Uhrzeit:   $ZEIT
-Rhythmus:  $(rhythmus_text "$RHYTHMUS")
-Neustart:  $NEUSTART (nur bei Bedarf)
-Nächster:  $(systemctl show -p NextElapseUSecRealtime --value pve-auto-update.timer)"
-    else
-        meldung "Status" "Es ist kein Zeitplan aktiv."
-    fi
+Tage:      $(days_text "$DAYS")
+Uhrzeit:   $TIME
+Rhythmus:  $(rhythm_text "$RHYTHM")
+Neustart:  $(yes_no "$RESTART") (nur bei Bedarf)
+Nächster:  $next")"
 }
 
-menue_jetzt() {
+menu_now() {
     if ! [ -f "$UNITS/pve-auto-update.service" ]; then
-        meldung "Noch nicht eingerichtet" "Bitte zuerst den Zeitplan einrichten."
+        say "$(m "Not set up yet" "Noch nicht eingerichtet")" \
+            "$(m "Please set up the schedule first." "Bitte zuerst den Zeitplan einrichten.")"
         return 0
     fi
-    frage "Jetzt aktualisieren?" \
+    ask "$(m "Update now?" "Jetzt aktualisieren?")" "$(m \
+"The update starts right away in the background.
+
+Restart if needed: $(yes_no "$RESTART")" \
 "Das Update startet sofort im Hintergrund.
 
-Neustart bei Bedarf: $NEUSTART" || return 0
+Neustart bei Bedarf: $(yes_no "$RESTART")")" || return 0
     if systemctl start --no-block pve-auto-update.service; then
-        meldung "Gestartet" "Den Verlauf siehst du im Menü unter Protokoll."
+        say "$(m Started Gestartet)" \
+            "$(m "You can follow it in the menu under Log." "Den Verlauf siehst du im Menü unter Protokoll.")"
     else
-        meldung "Fehler" "Das Update ließ sich nicht starten."
+        say "$(m Error Fehler)" "$(m "The update could not be started." "Das Update ließ sich nicht starten.")"
     fi
 }
 
-menue() {
-    hat whiptail || { echo "whiptail fehlt: apt install whiptail" >&2; return 1; }
-    hat pveversion || hat proxmox-backup-manager ||
-        { echo "Weder Proxmox VE noch Backup Server gefunden." >&2; return 1; }
+menu() {
+    has whiptail || { m "whiptail is missing: apt install whiptail" "whiptail fehlt: apt install whiptail" >&2; return 1; }
+    has pveversion || has proxmox-backup-manager || {
+        m "Neither Proxmox VE nor Backup Server found." "Weder Proxmox VE noch Backup Server gefunden." >&2
+        return 1
+    }
     while :; do
-        konf_laden
-        wahl=$(wt_wahl --title "$TITEL" --ok-button Auswählen --cancel-button Beenden \
-            --menu "Was möchtest du tun?" 17 66 6 \
-            1 "Zeitplan einrichten oder ändern" \
-            2 "Status anzeigen" \
-            3 "Prüfen, ob ein Neustart möglich wäre" \
-            4 "Jetzt aktualisieren" \
-            5 "Protokoll anzeigen" \
-            6 "Automatik entfernen") || return 0
-        case $wahl in
-            1) menue_zeitplan ;;
-            2) menue_status ;;
-            3) meldung "Prüfung" "$(pruefen)" ;;
-            4) menue_jetzt ;;
-            5) meldung "Protokoll" "$(protokoll)" ;;
-            6) frage "Entfernen?" "Zeitplan, Weboberfläche, Dienste und Einstellungen löschen?" || continue
-               if entfernen >/dev/null 2>&1; then
-                   meldung "Entfernt" "Die Automatik ist vollständig entfernt."
+        conf_load
+        choice=$(wt --title "$TITLE" --ok-button "$(m Select Auswählen)" --cancel-button "$(m Quit Beenden)" \
+            --menu "$(m "What do you want to do?" "Was möchtest du tun?")" 17 66 6 \
+            1 "$(m "Set up or change the schedule" "Zeitplan einrichten oder ändern")" \
+            2 "$(m "Show the status" "Status anzeigen")" \
+            3 "$(m "Check whether a restart would be possible" "Prüfen, ob ein Neustart möglich wäre")" \
+            4 "$(m "Update now" "Jetzt aktualisieren")" \
+            5 "$(m "Show the log" "Protokoll anzeigen")" \
+            6 "$(m "Remove everything" "Automatik entfernen")" 3>&1 1>&2 2>&3) || return 0
+        case $choice in
+            1) menu_schedule ;;
+            2) menu_status ;;
+            3) say "$(m Check Prüfung)" "$(check)" ;;
+            4) menu_now ;;
+            5) say "$(m Log Protokoll)" "$(show_log)" ;;
+            6) ask "$(m "Remove?" "Entfernen?")" "$(m "Delete schedule, web interface, services and settings?" \
+                   "Zeitplan, Weboberfläche, Dienste und Einstellungen löschen?")" || continue
+               if uninstall >/dev/null 2>&1; then
+                   say "$(m Removed Entfernt)" "$(m "Everything has been removed." "Die Automatik ist vollständig entfernt.")"
                    return 0
-               else
-                   meldung "Nicht entfernt" "$GRUND."
-               fi ;;
+               fi
+               say "$(m "Not removed" "Nicht entfernt")" "$(reason)." ;;
         esac
     done
 }
 
 # --- Start ---------------------------------------------------------------------
 
-# Ohne Angabe: im Terminal das Menü, sonst (alter Cron-Eintrag) der Update-Lauf
-art=${1:-}
-if [ -z "$art" ]; then
-    if [ -t 0 ] && [ -t 1 ]; then art=--menue; else art=--lauf; fi
+# Without an option: the menu in a terminal, otherwise (old cron entry) a run
+mode=${1:-}
+if [ -z "$mode" ]; then
+    if [ -t 0 ] && [ -t 1 ]; then mode=--menu; else mode=--run; fi
 fi
 
-case $art in
-    --menue|--lauf|--pruefen|--nach-neustart|--installieren|--entfernen|--anfrage) ;;
-    *) echo "Aufruf: $0 [--lauf|--pruefen|--nach-neustart|--installieren|--entfernen]" >&2; exit 2 ;;
+# The German options are those of version 0.1.0
+case $mode in
+    --menu|--run|--check|--after-restart|--news|--install|--uninstall|--request) ;;
+    --lauf)          mode=--run ;;
+    --pruefen)       mode=--check ;;
+    --nach-neustart) mode=--after-restart ;;
+    --installieren)  mode=--install ;;
+    --entfernen)     mode=--uninstall ;;
+    *) echo "Usage: $0 [--run|--check|--after-restart|--install|--uninstall]" >&2; exit 2 ;;
 esac
 
-[ "$(id -u)" -eq 0 ] || { echo "Bitte als root ausführen." >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || { m "Please run as root." "Bitte als root ausführen." >&2; exit 1; }
 
-case $art in
-    --menue)         menue; exit ;;
-    --pruefen)       pruefen; exit ;;
-    --nach-neustart) nach_neustart; exit ;;
-    --installieren)  installieren; exit ;;
-    --anfrage)       anfrage; exit ;;
-    --entfernen)     entfernen || { echo "$GRUND." >&2; exit 1; }
-                     echo "Vollständig entfernt."; exit ;;
+case $mode in
+    --menu)          menu; exit ;;
+    --check)         check; exit ;;
+    --after-restart) after_restart; exit ;;
+    --news)          news; exit ;;
+    --install)       install_all; exit ;;
+    --request)       request; exit ;;
+    --uninstall)     uninstall || { echo "$(reason)." >&2; exit 1; }
+                     m "Completely removed." "Vollständig entfernt."; exit ;;
 esac
 
-# Nicht doppelt laufen lassen
+# Never run twice at the same time
 exec 9>/run/pve-auto-update.lock
-flock -n 9 || { log "[FEHLER] Läuft bereits."; exit 1; }
+flock -n 9 || { log "[ERROR]" "Already running." "Läuft bereits."; exit 1; }
 
-# Merkt sich das Ergebnis für die Anzeige
-ergebnis() {
-    mkdir -p "$STATUS_DIR" && printf '%s %s\n' "$(date +%s)" "$1$CT_ERGEBNIS" >"$STATUS_DIR/letzter-lauf"
+# Remembers the result for the web interface: time, English, German
+result() {
+    mkdir -p "$STATE_DIR" &&
+        printf '%s\n' "$(date +%s)" "$1$CT_RESULT_EN" "$2$CT_RESULT_DE" >"$STATE_DIR/last-run"
 }
 
-konf_laden
-CT_ERGEBNIS=
-# Container zuerst: Startet der Host danach neu, laufen sie gleich mit den
-# neuen Bibliotheken. Ohne vollständigen Cluster passiert gar nichts.
-if cluster_ok; then container_aktualisieren; fi
-if ! aktualisieren; then
-    ergebnis "Fehler beim Update, siehe Protokoll"
+conf_load
+CT_RESULT_EN='' CT_RESULT_DE=''
+# Containers first: if the host restarts afterwards, they run with their new
+# libraries right away. Without a complete cluster nothing happens at all.
+if cluster_ok; then ct_update_all; fi
+if ! update_host; then
+    result "Update failed, see the log" "Fehler beim Update, siehe Protokoll"
     exit 1
 fi
-if ! neustart_noetig; then
-    log "[INFO] Kein Neustart nötig."
-    ergebnis "Erfolgreich, kein Neustart nötig"
-elif [ "$NEUSTART" = nein ]; then
-    log "[WARNUNG] Neustart nötig, automatischer Neustart ist aber abgeschaltet."
-    ergebnis "Erfolgreich, Neustart steht noch aus"
+if ! restart_needed; then
+    log "[INFO]" "No restart needed." "Kein Neustart nötig."
+    result "Successful, no restart needed" "Erfolgreich, kein Neustart nötig"
+elif [ "$RESTART" = no ]; then
+    log "[WARN]" "Restart needed, but the automatic restart is switched off." \
+        "Neustart nötig, automatischer Neustart ist aber abgeschaltet."
+    result "Successful, restart still pending" "Erfolgreich, Neustart steht noch aus"
 else
-    ergebnis "Erfolgreich, Neustart eingeleitet"
-    neu_starten
+    result "Successful, restarting" "Erfolgreich, Neustart eingeleitet"
+    restart_host
     rc=$?
-    [ "$rc" -eq 75 ] && ergebnis "Erfolgreich, Neustart verschoben: $GRUND"
-    [ "$rc" -eq 1 ] && ergebnis "Neustart fehlgeschlagen, siehe Protokoll"
+    [ "$rc" -eq 75 ] && result "Successful, restart postponed: $REASON_EN" "Erfolgreich, Neustart verschoben: $REASON_DE"
+    [ "$rc" -eq 1 ] && result "Restart failed, see the log" "Neustart fehlgeschlagen, siehe Protokoll"
     exit "$rc"
 fi

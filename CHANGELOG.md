@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 – 2026-12-25
+
+- **English and German:** web interface, text menu, log and installer. The web interface follows the browser and can be
+  switched at the bottom of the page. The log uses the language in which the settings were last saved.
+- **New versions:** once a day the tool looks on GitHub for a new version, shows it in the web interface and sends root
+  one mail per version. Can be switched off. Nothing is installed by itself.
+- Command line options in English (`--check`, `--uninstall` …). The German ones of 0.1.0 still work.
+- Settings of 0.1.0 are taken over when updating.
+
 ## 0.1.0 – 2026-12-25
 
 First version.

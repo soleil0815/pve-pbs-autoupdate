@@ -12,21 +12,21 @@ to** (usually after a new kernel) and **only if it is safe** at that moment.
 > This is an early version. It has not been audited by a third party. It is **not an official Proxmox project** and
 > not affiliated with Proxmox Server Solutions GmbH. Proxmox is their registered trademark.
 
-The web interface is currently in **German only**.
+The web interface is available in **English and German**.
 
 <p align="center">
-  <img src=".github/readme/overview.png" alt="Schedule: weekdays, time, how often, automatic restart" width="80%"><br>
+  <img src=".github/readme/overview-en.png" alt="Schedule: weekdays, time, how often, automatic restart" width="80%"><br>
   <sub>Schedule: weekdays, time, how often, automatic restart</sub>
 </p>
 
 <table>
   <tr>
-    <td width="50%"><img src=".github/readme/containers.png" alt="Optional: update selected LXC containers too"><br><sub>Optional: update selected LXC containers too</sub></td>
-    <td width="50%"><img src=".github/readme/backup-server.png" alt="The same on Proxmox Backup Server, dark mode"><br><sub>The same on Proxmox Backup Server, dark mode</sub></td>
+    <td width="50%"><img src=".github/readme/containers-en.png" alt="Optional: update selected LXC containers too"><br><sub>Optional: update selected LXC containers too</sub></td>
+    <td width="50%"><img src=".github/readme/backup-server-en.png" alt="The same on Proxmox Backup Server, dark mode"><br><sub>The same on Proxmox Backup Server, dark mode</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/readme/check.png" alt="Check what would prevent a restart right now"><br><sub>Check what would prevent a restart right now</sub></td>
-    <td width="50%"><img src=".github/readme/login.png" alt="Sign in with your Proxmox account"><br><sub>Sign in with your Proxmox account</sub></td>
+    <td width="50%"><img src=".github/readme/check-en.png" alt="Check what would prevent a restart right now"><br><sub>Check what would prevent a restart right now</sub></td>
+    <td width="50%"><img src=".github/readme/login-en.png" alt="Sign in with your Proxmox account"><br><sub>Sign in with your Proxmox account</sub></td>
   </tr>
 </table>
 
@@ -43,7 +43,10 @@ schedule on. If the Proxmox firewall is active, allow port 8016 from your admin 
 
 In a cluster, install it on **every** node. Each node has its own schedule.
 
-To update the tool, run the same command again. Your settings are kept. It does not update itself.
+To update the tool, run the same command again. Your settings are kept. It does not update itself, but it tells you:
+once a day it looks on GitHub for a new version. If there is one, the web interface shows it and root gets **one** mail.
+Proxmox passes mails to root on to the notification targets you have set up. You can switch this off in the web
+interface.
 
 ## What happens in a run
 
@@ -85,6 +88,7 @@ Off by default. You choose the containers one by one.
   `Sys.PowerMgmt` on Proxmox VE or `Sys.PowerManagement` on Backup Server).
 - The web server runs **without root rights**. It can only send a fixed list of validated commands to the root part
   through a local socket.
+- The only outside contact is GitHub, to read the newest version number (can be switched off) and to install the tool.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
 - **Never expose port 8016 to the internet.**
 
@@ -94,16 +98,16 @@ Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ```sh
 pve-auto-update.sh                # text menu
-pve-auto-update.sh --pruefen      # show the restart checks, changes nothing
+pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
 ```
 
 ## Removing it
 
-In the web interface under *Komplett entfernen*, or:
+In the web interface under *Remove completely*, or:
 
 ```sh
-pve-auto-update.sh --entfernen
+pve-auto-update.sh --uninstall
 ```
 
 Installed updates and container snapshots stay.
