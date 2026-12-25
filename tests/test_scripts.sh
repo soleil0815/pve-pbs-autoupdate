@@ -23,7 +23,10 @@ fake apt-get 'exit 0'
 fake shutdown 'exit 0'    # the test machine itself may ask for a restart
 
 fake sendmail "cat >>$tmp/mail"
-subjects() { sed -n 's/^Subject: =?UTF-8?B?\(.*\)?=$/\1/p' "$tmp/mail" 2>/dev/null | while read -r x; do echo "$x" | base64 -d; echo; done; }
+subjects() { sed -n 's/^Subject: //p' "$tmp/mail" 2>/dev/null; }
+# The target that Proxmox brings along sends to the address of root
+mkdir -p /etc/pve && echo 'user:root@pam:1:0:::root@example.com::' >/etc/pve/user.cfg
+export RETRY=0
 
 # Files planted in the current folder must not be installed
 mkdir "$tmp/planted"
@@ -77,7 +80,7 @@ rm -f /run/reboot-required /run/reboot-required.pkgs
 echo "installed foo 1" >"$tmp/packages"; rm -f "$tmp/mail"
 "$repo/pve-auto-update.sh" --run >/dev/null 2>&1
 check "report without a restart" "$(subjects)" "$node: packages updated: 1"
-sed '1,/^$/d' "$tmp/mail" | base64 -d | grep -q '    foo 1 -> 2' && r=yes || r=no
+grep -q '    foo 1 -> 2' "$tmp/mail" && r=yes || r=no
 check "the report lists the package" "$r" yes
 
 : >/run/reboot-required
@@ -212,27 +215,34 @@ printf 'smtp: other\n\tpassword wrong\n\nsmtp: mine\n\tpassword geh eim#ü\n' >/
 printf 'smtp: mine\n\tserver 127.0.0.1\n\tport 8025\n\tmode insecure\n\tusername me\n\tfrom-address pbs@example.com\n\tmailto a@example.com\n\tmailto-user root@pam\n\nsmtp: off\n\tserver x\n\tdisable true\n' >/etc/proxmox-backup/notifications.cfg
 rm -f /etc/pve-auto-update.conf "$tmp/mail"
 sh "$repo/install.sh" >/dev/null 2>&1
-check "targets of the Backup Server" "$(ask 'en status' | grep '^TARGET\|^VIA' | tr '\n' ' ')" "VIA=root TARGET=mail-to-root|root@example.com TARGET=mine|a@example.com, root@example.com "
+check "targets of the Backup Server" "$(ask 'en status' | grep '^TARGET\|^VIA' | tr '\n' ' ')" "VIA=target:mine TARGET=mail-to-root|root@example.com TARGET=mine|a@example.com, root@example.com "
 check "choose a target" "$(ask 'en notify always yes target:mine -')" OK
-sed -i 's/^VIA=.*/VIA=proxmox/' /etc/pve-auto-update.conf
-sh "$repo/install.sh" >/dev/null 2>&1
-check "own type of 0.6.0: goes on with the target" "$(ask 'en status' | grep '^VIA')" VIA=target:mine
+for old in root proxmox; do
+    sed -i "s/^VIA=.*/VIA=$old/" /etc/pve-auto-update.conf
+    check "earlier way $old: goes on with the target" "$(ask 'en status' | grep '^VIA')" VIA=target:mine
+done
+ask 'en set Mon 04:00 weekly yes' >/dev/null
+check "a target nobody chose is not written down" "$(sed -n 's/^VIA=//p' /etc/pve-auto-update.conf)" ""
 "$self" --test-mail
 check "password and recipients of the target" "$(tr -d '\r' <"$tmp/smtp" | tr '\n' ' ')" "AUTH PLAIN $(printf '\0me\0geh eim#ü' | base64) rcpt to:<a@example.com> rcpt to:<root@example.com> "
 rm -f "$tmp/smtp"
 check "recipients of its own" "$(ask 'en notify always yes target:mine x@example.com,y@example.org')" OK
 "$self" --test-mail
 check "sent to these" "$(tr -d '\r' <"$tmp/smtp" | grep rcpt | tr '\n' ' ')" "rcpt to:<x@example.com> rcpt to:<y@example.org> "
-for bad in 'target:mine a' 'target:mine -x@y' 'target:mine a@b,' 'target:mine a@b@c' 'target:mine a@b;id' 'target:-x -' 'target:a/b -' 'proxmox -'; do
+for bad in 'target:mine a' 'target:mine -x@y' 'target:mine a@b,' 'target:mine a@b@c' 'target:mine a@b;id' 'target:-x -' 'target:a/b -' 'proxmox -' 'root -' root; do
     check "refused: $bad" "$(ask "en notify always yes $bad")" "ERROR Invalid input"
 done
 ask 'en notify always yes target:mine x@example.com,no@example.org' >/dev/null
-if "$self" --test-mail 2>/dev/null; then r=yes; else r=no; fi
-check "a refused recipient is an error in the test" "$r" no
+check "the test says why a mail was refused" "$(ask 'en testmail')" "ERROR Mail not sent: refused: no@example.org"
 ask 'en notify always yes target:gone -' >/dev/null
-rm -f "$tmp/mail"
 "$self" --run >/dev/null 2>&1
-check "target is gone: the report goes to root" "$(subjects | grep -c .)" 1
+check "a report that could not be sent is shown" "$(ask 'en status' | grep -c '^UNSENT=[0-9]')" 1
+ask 'en notify always yes target:mine -' >/dev/null
+check "test works again" "$(ask 'en testmail')" OK
+check "then the hint is gone" "$(ask 'en status' | grep -c '^UNSENT=')" 0
+printf 'smtp: off\n\tserver x\n\tdisable true\n\nsendmail: mail-to-root\n\tmailto-user root@pam\n\tdisable true\n' >/etc/proxmox-backup/notifications.cfg
+rm -f /etc/pve-auto-update.conf
+check "no target at all" "$(ask 'en testmail')" "ERROR Mail not sent: There is no mail target in Proxmox"
 kill "$server"; wait "$server" 2>/dev/null
 "$self" --uninstall >/dev/null 2>&1
 rm -rf /etc/proxmox-backup "$stub/proxmox-backup-manager"; fake pveversion :
