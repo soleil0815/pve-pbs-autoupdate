@@ -101,20 +101,25 @@ skipped and what went wrong. If the host restarts, it is sent about a minute aft
 back, there is no report**, so this does not replace monitoring.
 
 The reports go to the notification targets you have set up in Proxmox. In the web interface you can choose to get them
-only if there is something to do, or never, and send a test mail. There are two ways to send them:
+only if there is something to do, or never, and send a test mail. There are three ways to send them:
 
-| | With a type of its own | As a mail to root |
-|---|---|---|
-| Available on | Proxmox VE | Proxmox VE and Backup Server |
-| Type | `pve-auto-update` | `system-mail`, like all mails to root |
-| Severity | `info`, `warning` or `error` | always `unknown` |
-| Default | new installations | installations from before 0.6.0, Backup Server |
+| | Directly through a target | With a type of its own | As a mail to root |
+|---|---|---|---|
+| Available on | Proxmox VE and Backup Server | Proxmox VE | Proxmox VE and Backup Server |
+| Matchers | not used | type `pve-auto-update`, severity `info`, `warning` or `error` | type `system-mail`, severity `unknown` |
+| Default | no | new installations | installations from before 0.6.0, Backup Server |
+
+**Directly through a target** is the simplest way: the tool uses an SMTP or sendmail target that is set up in Proxmox, with
+its server, sign-in and sender. You can enter one or more recipients, or leave the field empty for the addresses of the
+target. Gotify and webhook targets do not work this way.
 
 <img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with the choice how they are sent">
 
 ### The test mail does not arrive?
 
-Then a notification matcher in Proxmox probably holds it back. A matcher that only lets `warning` and `error` through
+**Directly through a target:** test the target in Proxmox. If that works, look in the spam folder and in the log of the tool.
+
+**With the other two ways** a notification matcher in Proxmox probably holds it back. A matcher that only lets `warning` and `error` through
 drops reports without problems. Set the top of the filter to *at least one rule matches* and add a rule of the type
 *match field*. If the top stays at *all rules match*, nothing gets through, because then a report would need both.
 
@@ -158,6 +163,8 @@ Off by default. You choose the containers one by one.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
   or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
+- For reports straight through a mail target, the root part reads server, user name and password of this target from the
+  Proxmox configuration. The password is not copied, shown or logged, and the web server never gets it.
 - **Never expose port 8016 to the internet.**
 
 Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).

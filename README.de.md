@@ -104,20 +104,25 @@ wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt 
 wieder da ist. **Kommt der Host nicht zurück, kommt auch kein Bericht.** Eine Überwachung ersetzt das also nicht.
 
 Die Berichte gehen an die Benachrichtigungsziele, die du in Proxmox eingerichtet hast. In der Weboberfläche kannst du sie
-auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken. Es gibt zwei Versandwege:
+auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken. Es gibt drei Versandwege:
 
-| | Mit eigenem Typ | Als Mail an root |
-|---|---|---|
-| Verfügbar auf | Proxmox VE | Proxmox VE und Backup Server |
-| Typ | `pve-auto-update` | `system-mail`, wie alle Mails an root |
-| Schweregrad | `info`, `warning` oder `error` | immer `unknown` |
-| Voreinstellung | neue Installationen | Installationen von vor 0.6.0, Backup Server |
+| | Direkt über ein Ziel | Mit eigenem Typ | Als Mail an root |
+|---|---|---|---|
+| Verfügbar auf | Proxmox VE und Backup Server | Proxmox VE | Proxmox VE und Backup Server |
+| Matcher | werden umgangen | Typ `pve-auto-update`, Schweregrad `info`, `warning` oder `error` | Typ `system-mail`, Schweregrad `unknown` |
+| Voreinstellung | nein | neue Installationen | Installationen von vor 0.6.0, Backup Server |
+
+**Direkt über ein Ziel** ist am einfachsten: Das Tool benutzt ein SMTP- oder Sendmail-Ziel, das in Proxmox eingerichtet
+ist, mit dessen Server, Anmeldung und Absender. Du kannst einen oder mehrere Empfänger eintragen oder das Feld leer lassen,
+dann gelten die Adressen aus dem Ziel. Mit Gotify- und Webhook-Zielen geht das nicht.
 
 <img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Auswahl des Versandwegs">
 
 ### Die Testmail kommt nicht an?
 
-Dann hält sie vermutlich ein Benachrichtigungs-Matcher in Proxmox zurück. Ein Matcher, der nur `warning` und `error`
+**Direkt über ein Ziel:** Teste das Ziel in Proxmox. Klappt das, schau in den Spamordner und ins Protokoll des Tools.
+
+**Bei den anderen beiden Wegen** hält sie vermutlich ein Benachrichtigungs-Matcher in Proxmox zurück. Ein Matcher, der nur `warning` und `error`
 durchlässt, verwirft Berichte ohne Probleme. Stell oben im Filter *Mindestens eine Unterregel trifft zu* ein und nimm eine
 Regel vom Typ *Feldwert* dazu. Bleibt oben eingestellt, dass alle Regeln zutreffen müssen, kommt nichts durch, denn dann
 müsste ein Bericht beides erfüllen.
@@ -162,6 +167,8 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
   Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
+- Für Berichte direkt über ein Mailziel liest der Root-Teil Server, Benutzername und Passwort dieses Ziels aus der
+  Proxmox-Konfiguration. Das Passwort wird nicht kopiert, angezeigt oder protokolliert, und der Webserver bekommt es nie.
 - **Port 8016 nie aus dem Internet erreichbar machen.**
 
 Sicherheitslücken bitte wie in [SECURITY.md](SECURITY.md) beschrieben melden.
