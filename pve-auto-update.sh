@@ -9,7 +9,7 @@
 #   pve-auto-update.sh --check          show the restart checks, changes nothing
 #   pve-auto-update.sh --after-restart  clean up after the restart (service)
 #   pve-auto-update.sh --news           look for a new version, tell root once (timer)
-#   pve-auto-update.sh --test-mail      send a test mail to root
+#   pve-auto-update.sh --test-mail      send a test mail
 #   pve-auto-update.sh --self-update    install the newest version of this tool
 #   pve-auto-update.sh --update-all     the same, then bring the other cluster nodes up to date
 #   pve-auto-update.sh --spread         bring the other cluster nodes to the version of this one
@@ -47,6 +47,9 @@ MAIL_DELAY=${MAIL_DELAY:-60}
 
 # Seconds to wait before asking whether the new web interface is running
 SETTLE=${SETTLE:-10}
+
+# Seconds between the attempts to send a mail
+RETRY=${RETRY:-60}
 
 NODE=$(uname -n | cut -d. -f1)
 STATE_DIR=/var/lib/pve-auto-update
@@ -92,8 +95,13 @@ conf_load() {
     RESTART=$(conf_get RESTART NEUSTART yes)
     NEWS=$(conf_get NEWS NEWS yes)
     MAIL=$(conf_get MAIL MAIL always)
-    VIA=$(conf_get VIA VIA root)
-    [ "$VIA" != proxmox ] || VIA=root      # only in 0.6.0
+    # Nothing is written down until somebody chooses a target, so that one that is set up
+    # later is found
+    CHOSEN=$(conf_get VIA VIA '')
+    case $CHOSEN in
+        target:*) VIA=$CHOSEN ;;
+        *) CHOSEN='' VIA=target:$(default_target) ;;
+    esac
     TO=$(conf_get TO TO '')
     CT=$(conf_get CT CT no)
     CT_LIST=$(conf_get CT_LIST CT_LISTE '')
@@ -102,7 +110,7 @@ conf_load() {
 
 conf_save() {
     printf '%s=%s\n' LANGUAGE "$L" DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
-        NEWS "$NEWS" MAIL "$MAIL" VIA "$VIA" TO "$TO" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
+        NEWS "$NEWS" MAIL "$MAIL" VIA "$CHOSEN" TO "$TO" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
         mv "$CONF.new" "$CONF"
 }
 
@@ -658,16 +666,9 @@ EOF
 install_all() {
     # Settings of version 0.1.0: write them with the new names
     if [ -n "$(conf_raw TAGE)" ]; then conf_load; conf_save || return 1; fi
-    # Version 0.6.0 had a notification type of its own. Whoever used it has a matcher that
-    # lets no mail to root through, so go on with the first target that was set up.
+    # Left over from version 0.6.0
     rm -f "$TEMPLATES/pve-auto-update-subject.txt.hbs" "$TEMPLATES/pve-auto-update-body.txt.hbs" \
         "$TEMPLATES/pve-auto-update-body.html.hbs"
-    if [ "$(conf_raw VIA)" = proxmox ]; then
-        conf_load
-        first=$(mail_target '' 2>/dev/null | grep '|.' | grep -v '^mail-to-root|' | head -n 1)
-        if target_valid "${first%%|*}"; then VIA=target:${first%%|*}; fi
-        conf_save || return 1
-    fi
     if ! units_core || ! units_news || ! units_web; then
         m "Installation failed." "Installation fehlgeschlagen." >&2
         return 1
@@ -958,24 +959,38 @@ sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)\"
         printf '%s\n' "$newest" >"$STATE_DIR/told"
 }
 
-# tell SUBJECT BODY - the way that is set, and to root if that does not work
+# tell SUBJECT BODY - sends a mail. Tries again, because the network or the mail server
+# may not be ready yet right after a restart.
 tell() {
-    tell_as_set "$@" && return 0
-    [ "$VIA" = root ] && return 1
-    log "[WARN]" "The chosen way of sending failed, sending it to root." \
-        "Der eingestellte Versandweg hat nicht geklappt, es geht an root."
-    tell_root "$1" "$2"
+    for try in 1 2 3; do
+        if send_mail "$1" "$2"; then
+            rm -f "$STATE_DIR/unsent"
+            return 0
+        fi
+        [ "$try" -eq 3 ] || sleep "$RETRY"
+    done
+    mkdir -p "$STATE_DIR" && date +%s >"$STATE_DIR/unsent"
+    return 1
 }
 
-tell_as_set() {
-    case $VIA in
-        target:*) mail_target "${VIA#target:}" "$1" "$2" ;;
-        *)        tell_root "$1" "$2" ;;
-    esac
+send_mail() {
+    if [ "$VIA" = target: ]; then
+        m "There is no mail target in Proxmox" "In Proxmox gibt es kein Mailziel" >&2
+        return 1
+    fi
+    mail_target "${VIA#target:}" "$1" "$2"
 }
 
-# The other way is past the matchers: the tool uses a mail target that is set up in
-# Proxmox, with its server and sender, and if wanted with recipients of its own.
+# The mail target that is used until one is chosen: the first one set up in Proxmox,
+# otherwise the one that Proxmox brings along
+default_target() {
+    found=$(mail_target '' 2>/dev/null | cut -d '|' -f 1)
+    first=$(printf '%s\n' "$found" | grep -vx mail-to-root | head -n 1)
+    printf '%s\n' "${first:-$found}"
+}
+
+# Mails go straight through a mail target that is set up in Proxmox, with its server and
+# sender, and if wanted with recipients of their own. The matchers are not used.
 target_valid() { case $1 in ''|[!A-Za-z0-9_]*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
 
 # Mail addresses separated by commas
@@ -1105,21 +1120,9 @@ if refused:
 ' "$config" "$secrets" "$users" "${TO:-}"
 }
 
-# Mail to root. Proxmox passes it on to the notification targets set up there.
-tell_root() {
-    has sendmail || return 1
-    {
-        printf 'To: root\nSubject: =?UTF-8?B?%s?=\n' "$(printf '%s' "$1" | base64 -w 0)"
-        printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n'
-        printf 'Content-Transfer-Encoding: base64\n\n'
-        printf '%s\n' "$2" | base64
-    } | sendmail -i root
-}
-
-# Without the way out over root: the test is meant to show whether the chosen way works
 test_mail() {
     conf_load
-    tell_as_set "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
+    send_mail "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
 "This is a test mail from Proxmox Auto-Update on $NODE.
 
 If you can read it, reports about the runs and hints about new versions
@@ -1491,6 +1494,7 @@ show_status() {
         UPDATING "$updating" SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
     printf '%s=%s\n' VIA "$VIA" TO "$TO"
     mail_target '' 2>/dev/null | sed 's/^/TARGET=/'
+    sed -n '1s/^/UNSENT=/p' "$STATE_DIR/unsent" 2>/dev/null
     crontab_old | sed 's/^/OLDCRON=/'
     if has pct; then
         printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
@@ -1550,7 +1554,6 @@ request() {
                 3,always,yes|3,always,no|3,problems,yes|3,problems,no|3,never,yes|3,never,no) ;;
                 4,always,yes|4,always,no|4,problems,yes|4,problems,no|4,never,yes|4,never,no)
                     case $4 in
-                        root) ;;
                         target:*)
                             target_valid "${4#target:}" || { invalid; return 0; } ;;
                         *) invalid; return 0 ;;
@@ -1558,11 +1561,17 @@ request() {
                 *) invalid; return 0 ;;
             esac
             conf_load
-            MAIL=$2 NEWS=$3 VIA=${4:-$VIA}
+            MAIL=$2 NEWS=$3 CHOSEN=${4:-$CHOSEN}
             [ $# -eq 4 ] && TO=$to
             if conf_save >&2; then echo OK; else fail "Setting not saved" "Einstellung nicht gespeichert"; fi ;;
         testmail)
-            if test_mail >&2; then echo OK; else fail "Mail not sent" "Mail nicht verschickt"; fi ;;
+            if why=$(test_mail 2>&1); then
+                rm -f "$STATE_DIR/unsent"
+                echo OK
+            else
+                why=$(printf '%s\n' "$why" | tail -n 1 | tr -d '\000-\037\177' | cut -c 1-300)
+                fail "Mail not sent: $why" "Mail nicht verschickt: $why"
+            fi ;;
         off)
             if schedule_off >&2; then echo OK
             else fail "Schedule not switched off" "Zeitplan nicht abgeschaltet"; fi ;;

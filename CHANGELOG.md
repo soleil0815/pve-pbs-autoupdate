@@ -2,13 +2,12 @@
 
 ## 0.7.0 – 2026-12-26
 
-- **Reports straight through a mail target**, past the matchers, on Proxmox VE and Backup Server. The tool uses an SMTP or
-  sendmail target that is already set up in Proxmox, with its server, sign-in and sender. No matcher has to be changed.
-- **Recipients of your own:** enter one or more addresses, or leave the field empty for those of the target.
-- If the target is gone or the mail server refuses the mail, the report goes to root as before.
-- **Removed:** the notification type of its own from 0.6.0. The direct way is simpler and also works on Backup Server. If
-  you had chosen it, the update switches to the first mail target you set up, or to the mail to root if there is none. You can remove
-  a matcher rule for `pve-auto-update`.
+- **Reports go straight through a mail target** that is set up in Proxmox, with its server, sign-in and sender. The
+  notification matchers are not used and need no rule for this tool. Works on Proxmox VE and Backup Server.
+- **Several recipients:** enter addresses, or leave the field empty for those of the target.
+- **Removed:** the mail to root through the matchers, and the notification type of its own from 0.6.0. The update goes on
+  with the first mail target that is set up. Please send a test mail once. You can remove matcher rules made for this tool.
+- If a mail cannot be sent, the tool tries three times and then shows it on the page. The test mail says why it failed.
 
 ## 0.6.0 – 2026-12-26
 

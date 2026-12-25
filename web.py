@@ -52,22 +52,12 @@ RHYTHMS = [("weekly", "Every week", "Jede Woche"),
 MAILS = [("always", "After every run", "Nach jedem Lauf"),
          ("problems", "Only if there is something to do", "Nur wenn etwas zu tun ist"),
          ("never", "Never", "Nie")]
-ROOT_WAY = ("root", "As a mail to root", "Als Mail an root",
-            "Goes through the notification matchers of Proxmox, with the type system-mail like all mails to root.",
-            "Geht durch die Benachrichtigungs-Matcher von Proxmox, mit dem Typ system-mail wie alle Mails an root.")
-
-
-def ways_of(st):
-    """What this host offers: (value, English, German, explanation in English, in German)."""
-    direct = []
-    for target in st.get("TARGET", []):
-        name, _, to = target.partition("|")
-        direct.append((f"target:{name}", f"Directly through the target {name}", f"Direkt über das Ziel {name}",
-                       (f"To {to}. " if to else "No mail address set there. ") +
-                       "Does not go through the matchers, so none has to be changed.",
-                       (f"An {to}. " if to else "Dort ist keine Mailadresse hinterlegt. ") +
-                       "Geht nicht durch die Matcher, dort musst du also nichts ändern."))
-    return direct + [ROOT_WAY]
+def targets_of(st):
+    """The mail targets of Proxmox: [(name, recipients)]. The one Proxmox brings along is only
+    offered if there is no other one or if it is in use."""
+    found = [tuple(x.split("|", 1)) for x in st.get("TARGET", []) if "|" in x]
+    own = [x for x in found if x[0] != "mail-to-root" or st.get("VIA") == "target:mail-to-root"]
+    return own or found
 
 
 TYPES = {"pve": ("Proxmox VE", "Proxmox VE"),
@@ -594,33 +584,21 @@ def main_page(lang, s, st, message, nodes=(), node=""):
     mails = "".join(f'<label class="choice"><input type="radio" name="mail" value="{key}"'
                     f'{" checked" if key == st.get("MAIL") else ""}><span>{t(en, de)}</span></label>'
                     for key, en, de in MAILS)
-    ways = ""
-    if "VIA" in st:
-        ways = f'<fieldset><legend>{t("How they are sent", "Versandweg")}</legend>' + "".join(
-            f'<label class="choice"><input type="radio" name="via" value="{e(key_)}"{" checked" if key_ == st["VIA"] else ""}>'
-            f'<span>{e(t(en, de))}<br><span class="mut">{e(t(en2, de2))}</span></span></label>'
-            for key_, en, de, en2, de2 in ways_of(st))
-        if st["VIA"] not in [w[0] for w in ways_of(st)]:
-            ways += (f'<p class="bad">{t("The target that was set is missing or switched off. Reports go to root.", "Das eingestellte Ziel fehlt oder ist abgeschaltet. Berichte gehen an root.")}'
-                     f' ({e(st["VIA"].removeprefix("target:"))})</p>')
-        ways += (f'</fieldset><fieldset><label class="lab" for="to">{t("Recipients", "Empfänger")}</label>'
-                 f'<input id="to" type="text" name="to" value="{e(st.get("TO", "").replace(",", ", "))}" autocomplete="off">'
-                 f'<span class="mut">{t("Only for the direct way. Several addresses separated by commas. Empty: the addresses set in the target.", "Nur für den direkten Weg. Mehrere Adressen mit Komma trennen. Leer: die Adressen, die im Ziel hinterlegt sind.")}</span></fieldset>')
-    if st.get("VIA", "").startswith("target:"):
-        intro = t("Go directly to the mail target chosen below.", "Gehen direkt an das unten gewählte Mailziel.")
-        hint = t("Check the target in Proxmox with its Test button. If that works, look in the spam folder. The log of the "
-                 "tool on the host shows the reason if the mail server refused the mail:",
-                 "Prüfe das Ziel in Proxmox mit dem Knopf „Test“. Klappt das, schau in den Spamordner. Hat der Mailserver "
-                 "die Mail abgelehnt, steht der Grund auf dem Host im Protokoll:"
-                 ) + "</p><pre>journalctl -t pve-auto-update.sh -n 20</pre><p>"
-    else:
-        intro = t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
-                  "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")
-        hint = t("Look at the notification matchers in Proxmox. Mails to root have the severity unknown. If a matcher only "
-                 "lets warnings and errors through, add unknown there. Also check that root has a mail address.",
-                 "Schau in Proxmox in die Matcher der Benachrichtigungen. Mails an root haben den Schweregrad unknown. "
-                 "Lässt ein Matcher nur Warnungen und Fehler durch, wähle dort zusätzlich unknown aus. Prüfe auch, ob bei "
-                 "root eine Mailadresse hinterlegt ist.")
+    targets = targets_of(st)
+    chosen_target = st.get("VIA", "").removeprefix("target:")
+    ways = "".join(
+        f'<label class="choice"><input type="radio" name="via" value="target:{e(name)}"{" checked" if name == chosen_target else ""}>'
+        f'<span>{e(name)}<br><span class="mut">{e(to) or t("No mail address set there.", "Dort ist keine Mailadresse hinterlegt.")}'
+        f'</span></span></label>' for name, to in targets)
+    if not targets:
+        ways = f'<p class="bad">{t("There is no mail target in Proxmox. Set up an SMTP target there under Notifications.", "In Proxmox gibt es kein Mailziel. Richte dort unter Benachrichtigungen ein SMTP-Ziel ein.")}</p>'
+    elif chosen_target not in [name for name, _ in targets]:
+        ways += (f'<p class="bad">{t("The target that was set is missing or switched off. Please choose another one.", "Das eingestellte Ziel fehlt oder ist abgeschaltet. Bitte wähle ein anderes.")}'
+                 f' ({e(chosen_target)})</p>')
+    unsent = ""
+    if st.get("UNSENT"):
+        unsent = (f'<p class="bad">{t("A mail could not be sent", "Eine Mail konnte nicht verschickt werden")}: '
+                  f'{e(point_in_time(lang, st["UNSENT"]))}. {t("Send a test mail to see the reason.", "Schick eine Testmail, dann siehst du den Grund.")}</p>')
     if st.get("TYPE") == "pbs":
         note = t("Before that, the storage is checked, and that no backup, verification or garbage collection is running.",
                  "Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup, keine Prüfung und keine "
@@ -670,16 +648,24 @@ def main_page(lang, s, st, message, nodes=(), node=""):
 {containers_html(lang, key, st, where)}
 <form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}{where}</h2>
 {key}
-<p class="mut">{intro}</p>
+<p class="mut">{t("Sent straight through a mail target that is set up in Proxmox. The matchers are not used.",
+                  "Gehen direkt über ein Mailziel, das in Proxmox eingerichtet ist. Die Matcher spielen keine Rolle.")}</p>{unsent}
 <fieldset><legend>{t("Report about the runs", "Bericht über die Läufe")}</legend>{mails}</fieldset>
-{ways}<fieldset><legend>{t("New versions of this tool", "Neue Versionen dieses Tools")}</legend>
+<fieldset><legend>{t("Mail target", "Mailziel")}</legend>{ways}</fieldset>
+<fieldset><label class="lab" for="to">{t("Recipients", "Empfänger")}</label>
+<input id="to" type="text" name="to" value="{e(st.get("TO", "").replace(",", ", "))}" autocomplete="off">
+<span class="mut">{t("Several addresses separated by commas. Empty: the addresses set in the target.",
+                     "Mehrere Adressen mit Komma trennen. Leer: die Adressen, die im Ziel hinterlegt sind.")}</span></fieldset>
+<fieldset><legend>{t("New versions of this tool", "Neue Versionen dieses Tools")}</legend>
 <label class="choice"><input type="checkbox" name="news" value="yes"{" checked" if st.get("NEWS") == "yes" else ""}>
 <span>{t("Tell me about new versions", "Über neue Versionen benachrichtigen")}<br><span class="mut">{
     t("Looks on GitHub once a day, one mail per version. Nothing is installed by itself.",
       "Schaut einmal am Tag bei GitHub nach, eine Mail je Version. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
 <div class="row"><button class="primary">{t("Save", "Speichern")}</button>
 <button formaction="/testmail">{t("Save and send test mail", "Speichern und Testmail schicken")}</button></div>
-<details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{hint}</p></details></form>
+<details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{
+    t("Test the target in Proxmox as well. If the mail server accepted the mail, it may be in the spam folder.",
+      "Teste auch das Ziel in Proxmox. Hat der Mailserver die Mail angenommen, liegt sie vielleicht im Spamordner.")}</p></details></form>
 <section class="card"><h2>{t("Actions", "Aktionen")}{where}</h2><div class="row">
 {button(key, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
 <form method="get" action="/log">{f'<input type="hidden" name="node" value="{e(node)}">' if node else ""}<button>{t("Log", "Protokoll")}</button></form>
@@ -1041,8 +1027,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Please select when to send a report.", "Bitte auswählen, wann ein Bericht kommt.")
         line = f"notify {mail} {'yes' if 'news' in fields else 'no'}"
         if "via" in fields:
-            if not re.fullmatch(r"root|target:[A-Za-z0-9_][A-Za-z0-9._-]{0,100}", fields["via"][0]):
-                raise Problem("Please select how to send it.", "Bitte den Versandweg auswählen.")
+            if not re.fullmatch(r"target:[A-Za-z0-9_][A-Za-z0-9._-]{0,100}", fields["via"][0]):
+                raise Problem("Please select a mail target.", "Bitte ein Mailziel auswählen.")
             to = [x for x in re.split(r"[\s,;]+", fields.get("to", [""])[0]) if x]
             for x in to:
                 if not re.fullmatch(r"[A-Za-z0-9._%+][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+", x):

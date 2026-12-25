@@ -97,13 +97,13 @@ class Input(unittest.TestCase):
 
     def test_notify(self):
         self.assertEqual(web.Handler.notify({"mail": ["problems"], "news": ["yes"]}), "notify problems yes")
-        self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["root"]}), "notify never no root -")
+        self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["target:x"]}), "notify never no target:x -")
         self.assertEqual(web.Handler.notify({"mail": ["never"], "via": ["target:a.b"], "to": ["a@b.de, c+d@e.org;\n"]}),
                          "notify never no target:a.b a@b.de,c+d@e.org")
         for to in ("a", "-x@y", "a@b@c", "a@b\r\nBcc:x@y", "a@b $(id)", "ä@b.de"):
             with self.assertRaises(web.Problem):
-                web.Handler.notify({"mail": ["never"], "via": ["root"], "to": [to]})
-        for bad in ({}, {"mail": ["x"]}, {"mail": ["never"], "via": ["proxmox"]}, {"mail": ["never"], "via": ["target:a b"]}, {"mail": ["never no"]}):
+                web.Handler.notify({"mail": ["never"], "via": ["target:x"], "to": [to]})
+        for bad in ({}, {"mail": ["x"]}, {"mail": ["never"], "via": ["root"]}, {"mail": ["never"], "via": ["target:a b"]}, {"mail": ["never no"]}):
             with self.assertRaises(web.Problem):
                 web.Handler.notify(bad)
 
@@ -158,7 +158,7 @@ class Input(unittest.TestCase):
         s = {"csrf": "x", "name": bad}
         st = {"OLDCRON": [bad], "CTDATA": [["101", "running", bad, bad]], "CT": "yes", "NODE": bad, "LAST": "1 " + bad,
               "NEWVERSION": bad, "TIME": bad, "VERSION": bad, "VIA": "target:" + bad, "TO": bad,
-              "TARGET": [bad + "|" + bad]}
+              "TARGET": [bad + "|" + bad], "UNSENT": bad}
         gone = dict(st, TARGET=[])
         for lang in ("en", "de"):
             for html in (web.main_page(lang, s, st, ""), web.main_page(lang, s, gone, ""), web.check_page(lang, s, "a b [ERROR] zfs_ok: " + bad),
