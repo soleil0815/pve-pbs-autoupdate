@@ -11,7 +11,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 stub=/usr/local/sbin
 failed=0
 tmp=$(mktemp -d)
-trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/uname; rm -rf "$tmp"' EXIT
+trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown; rm -rf "$tmp"' EXIT
 
 fake() { printf '#!/bin/sh\n%s\n' "$2" >"$stub/$1"; chmod 755 "$stub/$1"; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2"; failed=1; fi; }
@@ -20,6 +20,7 @@ as_nobody() { setpriv --reuid nobody --regid nogroup --clear-groups "$@"; }
 fake pveversion :
 fake systemctl 'echo inactive'
 fake apt-get 'exit 0'
+fake shutdown 'exit 0'    # the test machine itself may ask for a restart
 
 # Files planted in the current folder must not be installed
 mkdir "$tmp/planted"
