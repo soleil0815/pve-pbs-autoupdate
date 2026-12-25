@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 – 2026-12-25
+
+- **The whole cluster on one page:** every node shows all nodes with their next update, last run and version. Choose one
+  to change its schedule, containers and notifications without signing in there.
+- **Install once:** the page shows which nodes do not have the tool yet and installs it there with one click. The same
+  goes for nodes added to the cluster later.
+- **Update once:** "Update to …" updates this node first and then the others one after the other. A node that does not
+  come up goes back to its old version, and the rest stay as they are.
+- Each node still has its own schedule. The account needs the rights on every node it changes.
+- The nodes talk over the SSH access that Proxmox sets up between them. Backup Servers have no cluster and stay separate.
+
 ## 0.4.0 – 2026-12-25
 
 - **Update the tool with a button:** if there is a new version, the web interface offers "Update to …". It still never

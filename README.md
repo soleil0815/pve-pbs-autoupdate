@@ -41,16 +41,36 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupd
 Then open `https://<host>:8016` and sign in with your Proxmox account. Nothing is scheduled until you switch the
 schedule on. If the Proxmox firewall is active, allow port 8016 from your admin network.
 
-In a cluster, install it on **every** node. Each node has its own schedule.
+In a cluster, one node is enough to start with, see [Cluster](#cluster).
 
 ### Updating the tool
 
 It never updates itself, but it tells you: once a day it looks on GitHub for a new release. If there is one, root gets
 **one** mail, and the web interface shows a button to update to it. You can also look for a new version right away. Your
 settings are kept, and if the new web interface does not start, the old version is put back. Running the installation
-command again works as well. In a cluster, update every node.
+command again works as well. In a cluster, the button updates all nodes.
 
 The daily check can be switched off in the web interface.
+
+## Cluster
+
+<img src=".github/readme/cluster-en.png" width="560" alt="All nodes of a cluster with their next update and version">
+
+Install the tool on one node and sign in there. The page lists all nodes of the cluster and installs the tool on the
+others with one click. If you add a node to the cluster later, it shows up there as well. Every node shows this page, so
+it does not matter which one you open.
+
+Every node has its own schedule. Choose a node in the list to change it.
+
+> [!TIP]
+> **Give each node a different time**, for example 3:00, 4:30 and 6:00, or different days. Only one node restarts at a
+> time anyway, but this way a bad package does not hit all nodes at once, and no node has to wait for another one.
+
+When you update the tool, the node you are on goes first, then the others one after the other. If one of them fails, it
+goes back to its old version and the rest stay as they are.
+
+The nodes use the SSH access for root that Proxmox itself sets up between them. Backup Servers have no cluster, so each of
+them has its own page.
 
 ## What happens in a run
 
@@ -122,6 +142,9 @@ Off by default. You choose the containers one by one.
   containers also needs `VM.Audit`, `VM.Console` and `VM.Snapshot` on `/vms`.
 - The web server runs **without root rights**. It can only send a fixed list of validated commands to the root part
   through a local socket.
+- In a cluster, the root part passes these commands on to the other nodes over the SSH access of Proxmox, and each node
+  checks them again. For every node, the account needs the rights on that node. It also means: whoever takes over the web
+  server on one node can send these commands to all nodes.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
   or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
@@ -137,6 +160,7 @@ The schedule is a **systemd timer, not a cron job**, so `crontab -l` does not sh
 systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
 pve-auto-update.sh --self-update  # update this tool to the newest release
+pve-auto-update.sh --update-all   # the same, and then the other nodes of the cluster
 pve-auto-update.sh --test-mail    # send a test mail to root
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
