@@ -100,32 +100,19 @@ After every run you get a report: the result, which packages were updated on the
 skipped and what went wrong. If the host restarts, it is sent about a minute after it is back up. **If it does not come
 back, there is no report**, so this does not replace monitoring.
 
-The reports go to the notification targets you have set up in Proxmox. In the web interface you can choose to get them
-only if there is something to do, or never, and send a test mail. There are two ways to send them:
+They are sent **straight through a mail target that is set up in Proxmox**, with its server, sign-in and sender. There is
+nothing to set up twice, and the notification matchers are not used. In the web interface you can choose the target, enter
+one or more recipients, get reports only if there is something to do, or never, and send a test mail. If the field for the
+recipients is empty, the addresses of the target are used.
 
-- **Directly through a mail target**, the simplest way. The tool uses an SMTP or sendmail target that is set up in
-  Proxmox, with its server, sign-in and sender. The notification matchers are not used. You can enter one or more
-  recipients, or leave the field empty for the addresses of the target. Gotify and webhook targets do not work this way.
-- **As a mail to root**, the default. Proxmox passes it on through its matchers to the targets set up there.
+<img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with mail target and recipients">
 
-<img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with the choice how they are sent">
+You need an SMTP target in Proxmox (*Datacenter → Notifications*, on Backup Server *Configuration → Notifications*).
+Without one, the target that Proxmox brings along is used: it sends to the mail address of `root@pam` through the mail
+system of the host, which often cannot deliver to the internet. Gotify and webhook targets do not work.
 
-### The test mail does not arrive?
-
-**Directly through a target:** test the target in Proxmox. If that works, look in the spam folder and in the log of the
-tool.
-
-**As a mail to root:** a matcher probably holds it back. Mails to root have the type `system-mail` and the severity
-`unknown`, so a matcher that only lets `warning` and `error` through drops them. Set the top of the filter to *at least one
-rule matches* and add a rule: *match field*, *Exact*, field `type`, value `system-mail`. This lets all mails to root on this
-host through, for example output of cron jobs as well. If you do not want that, use the direct way.
-
-<img src=".github/readme/matcher-de.png" alt="Notification matcher in Proxmox: at least one rule matches, severity warning or error, field type is system-mail" width="80%"><br>
-<sub>Example with the mail to root (German interface)</sub>
-
-Also check that root has a mail address (*Permissions → Users* or *Access Control*), if your target sends to `root@pam`.
-Proxmox VE and Backup Server each have their own notification settings. See the
-[Proxmox documentation](https://pve.proxmox.com/wiki/Notifications).
+**The test mail does not arrive?** The page shows the reason if the mail server refused it. Otherwise test the target in
+Proxmox as well and look in the spam folder.
 
 ## LXC containers
 
@@ -151,9 +138,9 @@ Off by default. You choose the containers one by one.
   server on one node can send these commands to all nodes.
 - The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
   or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
-  With the direct way of sending, the mail server of the target is contacted as well.
+  The reports go to the mail server of your target.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
-- For reports straight through a mail target, the root part reads server, user name and password of this target from the
+- For the reports, the root part reads server, user name and password of the mail target from the
   Proxmox configuration. The password is not copied, shown or logged, and the web server never gets it.
 - **Never expose port 8016 to the internet.**
 

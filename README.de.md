@@ -103,33 +103,20 @@ Nach jedem Lauf bekommst du einen Bericht: das Ergebnis, welche Pakete auf dem H
 wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt der Bericht etwa eine Minute, nachdem er
 wieder da ist. **Kommt der Host nicht zurück, kommt auch kein Bericht.** Eine Überwachung ersetzt das also nicht.
 
-Die Berichte gehen an die Benachrichtigungsziele, die du in Proxmox eingerichtet hast. In der Weboberfläche kannst du sie
-auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken. Es gibt zwei Versandwege:
+Verschickt werden sie **direkt über ein Mailziel, das in Proxmox eingerichtet ist**, mit dessen Server, Anmeldung und
+Absender. Du musst also nichts doppelt einstellen, und die Benachrichtigungs-Matcher spielen keine Rolle. In der
+Weboberfläche wählst du das Ziel, trägst einen oder mehrere Empfänger ein, beschränkst die Berichte auf Läufe, bei denen
+etwas zu tun ist, schaltest sie ab oder schickst eine Testmail. Bleibt das Feld für die Empfänger leer, gelten die Adressen
+aus dem Ziel.
 
-- **Direkt über ein Mailziel**, der einfachste Weg. Das Tool benutzt ein SMTP- oder Sendmail-Ziel, das in Proxmox
-  eingerichtet ist, mit dessen Server, Anmeldung und Absender. Die Matcher werden dabei umgangen. Du kannst einen oder
-  mehrere Empfänger eintragen oder das Feld leer lassen, dann gelten die Adressen aus dem Ziel. Mit Gotify- und
-  Webhook-Zielen geht das nicht.
-- **Als Mail an root**, die Voreinstellung. Proxmox leitet sie durch seine Matcher an die dort eingerichteten Ziele weiter.
+<img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Mailziel und Empfängern">
 
-<img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Auswahl des Versandwegs">
+Du brauchst dafür ein SMTP-Ziel in Proxmox (*Rechenzentrum → Benachrichtigungen*, beim Backup Server *Konfiguration →
+Benachrichtigungen*). Ohne eines wird das mitgelieferte Ziel benutzt: Es schickt an die Mailadresse von `root@pam` über das
+Mailsystem des Hosts, und das kann oft nicht ins Internet zustellen. Gotify- und Webhook-Ziele gehen nicht.
 
-### Die Testmail kommt nicht an?
-
-**Direkt über ein Ziel:** Teste das Ziel in Proxmox. Klappt das, schau in den Spamordner und ins Protokoll des Tools.
-
-**Als Mail an root:** Dann hält sie vermutlich ein Matcher zurück. Mails an root haben den Typ `system-mail` und den
-Schweregrad `unknown`, ein Matcher nur für `warning` und `error` verwirft sie also. Stell oben im Filter *Mindestens eine
-Unterregel trifft zu* ein und nimm eine Regel dazu: *Feldwert*, *Exakt*, Feld `type`, Wert `system-mail`. Damit kommen alle
-Mails durch, die auf dem Host an root gehen, zum Beispiel auch Ausgaben von Cronjobs. Willst du das nicht, nimm den direkten
-Weg.
-
-<img src=".github/readme/matcher-de.png" alt="Benachrichtigungs-Matcher in Proxmox: Mindestens eine Unterregel trifft zu, Schweregrad warning oder error, Feld type ist system-mail" width="80%"><br>
-<sub>Beispiel für die Mail an root</sub>
-
-Prüfe außerdem, ob bei root eine Mailadresse hinterlegt ist (*Berechtigungen → Benutzer* oder *Zugriffskontrolle*), falls
-dein Ziel an `root@pam` schickt. Proxmox VE und Backup Server haben jeweils eigene Einstellungen. Mehr dazu in der
-[Proxmox-Dokumentation](https://pve.proxmox.com/wiki/Notifications).
+**Die Testmail kommt nicht an?** Hat der Mailserver sie abgelehnt, zeigt die Seite den Grund. Sonst teste auch das Ziel in
+Proxmox und schau in den Spamordner.
 
 ## LXC-Container
 
@@ -155,9 +142,9 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   den Webserver auf einem Knoten übernimmt, kann diese Befehle an alle Knoten schicken.
 - Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
   Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
-  Beim direkten Versand kommt der Mailserver des Ziels dazu.
+  Dazu kommt für die Berichte der Mailserver deines Ziels.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
-- Für Berichte direkt über ein Mailziel liest der Root-Teil Server, Benutzername und Passwort dieses Ziels aus der
+- Für die Berichte liest der Root-Teil Server, Benutzername und Passwort des Mailziels aus der
   Proxmox-Konfiguration. Das Passwort wird nicht kopiert, angezeigt oder protokolliert, und der Webserver bekommt es nie.
 - **Port 8016 nie aus dem Internet erreichbar machen.**
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 – 2026-12-26
+
+- **Mails only go straight through a mail target** that is set up in Proxmox. The mail to root through the matchers is gone.
+  Until you choose a target, the first one set up is used. Please send a test mail once.
+- You can remove matcher rules made for this tool.
+- If a mail cannot be sent, the tool tries three times and then shows it on the page. The test mail says why it failed.
+
 ## 0.7.0 – 2026-12-26
 
 - **Reports straight through a mail target**, past the matchers, on Proxmox VE and Backup Server. The tool uses an SMTP or
