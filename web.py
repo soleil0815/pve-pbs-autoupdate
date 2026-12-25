@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Weboberfläche für pve-auto-update.
+"""Web interface for pve-auto-update.
 
-Läuft ohne root-Rechte. Die Anmeldung prüft die Proxmox-API auf diesem Host
-(Proxmox VE oder Backup Server), eigene Benutzer gibt es nicht. Befehle gehen
-über einen Unix-Socket an "pve-auto-update.sh --anfrage".
+Runs without root rights. The Proxmox API on this host (Proxmox VE or Backup Server)
+checks the sign-in, there are no accounts of its own. Commands go through a Unix
+socket to "pve-auto-update.sh --request".
 
-Nur Python-Standardbibliothek.
+Python standard library only. The interface is available in English and German.
 
 SPDX-License-Identifier: AGPL-3.0-only
 https://github.com/soleil0815/pve-pbs-autoupdate
@@ -30,214 +30,230 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 SOCKET = "/run/pve-auto-update.sock"
 COOKIE = "__Host-pve-auto-update"
-LEERLAUF = 15 * 60        # Abmeldung nach Untätigkeit
-MAX_DAUER = 60 * 60       # spätestens dann neu anmelden
+LANG_COOKIE = "__Host-pve-auto-update-lang"
+IDLE = 15 * 60            # signed out after this time without activity
+MAX_AGE = 60 * 60         # sign in again after this time at the latest
 MAX_BODY = 32768
-MAX_FEHLVERSUCHE = 5      # je Adresse in SPERRZEIT
-SPERRZEIT = 5 * 60
+MAX_FAILURES = 5          # per address within BLOCK_TIME
+BLOCK_TIME = 5 * 60
+SOURCE_URL = "https://github.com/soleil0815/pve-pbs-autoupdate"
+INSTALL = 'sh -c "$(curl -fsSL https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupdate/main/install.sh)"'
 
-TAGE = [("Mon", "Mo"), ("Tue", "Di"), ("Wed", "Mi"), ("Thu", "Do"),
+DAYS = [("Mon", "Mo"), ("Tue", "Di"), ("Wed", "Mi"), ("Thu", "Do"),
         ("Fri", "Fr"), ("Sat", "Sa"), ("Sun", "So")]
-RHYTHMEN = [("woche", "Jede Woche"), ("zwei", "1. und 3. Woche im Monat"),
-            ("monat", "1. Woche im Monat")]
-TYPEN = {"pve": "Proxmox VE", "pbs": "Proxmox Backup Server", "beide": "Proxmox VE und Backup Server"}
-HINWEIS_PVE = ("Vorher wird geprüft, ob Cluster und Speicher in Ordnung sind und nichts mehr läuft. "
-               "Gäste, die nicht per HA umziehen, gehen dabei kurz aus.")
-HINWEIS_PBS = ("Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup, "
-               "keine Prüfung und keine Garbage Collection läuft.")
-WOCHENTAG = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+RHYTHMS = [("weekly", "Every week", "Jede Woche"),
+           ("twice", "1st and 3rd week of the month", "1. und 3. Woche im Monat"),
+           ("monthly", "1st week of the month", "1. Woche im Monat")]
+TYPES = {"pve": ("Proxmox VE", "Proxmox VE"),
+         "pbs": ("Proxmox Backup Server", "Proxmox Backup Server"),
+         "both": ("Proxmox VE and Backup Server", "Proxmox VE und Backup Server")}
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 e = html.escape
 
 
+def pick(lang, en, de):
+    return de if lang == "de" else en
+
+
 def log(text):
-    # Zeilenumbrüche entfernen, damit niemand Protokollzeilen fälschen kann
+    # No line breaks, so that nobody can forge log lines
     print(re.sub(r"[^\x20-\x7e\u00a0-\uffff]", "?", text), file=sys.stderr, flush=True)
 
 
-class Fehler(Exception):
-    """Meldung, die dem Benutzer angezeigt werden darf."""
+class Problem(Exception):
+    """A message that may be shown to the user, in both languages."""
+
+    def __init__(self, en, de=None):
+        super().__init__(en)
+        self.en, self.de = en, de or en
+
+    def text(self, lang):
+        return pick(lang, self.en, self.de)
 
 
-class ZweiterFaktor(Exception):
+class SecondFactor(Exception):
     def __init__(self, ticket):
         super().__init__()
         self.ticket = ticket
 
 
-# --- Proxmox-API --------------------------------------------------------------
+# --- Proxmox API ---------------------------------------------------------------
 
 class Api:
     def __init__(self, port):
         self.port = port
         self.pve = port == 8006
-        # Nur Loopback und meist selbst signiert, daher keine Zertifikatsprüfung
+        # Loopback only and mostly self-signed, so the certificate is not checked
         self.ctx = ssl.create_default_context()
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
 
-    def ruf(self, methode, pfad, daten=None, ticket=None):
-        kopf = {}
+    def call(self, method, path, data=None, ticket=None):
+        headers = {}
         body = None
-        if daten is not None:
-            body = urlencode(daten)
-            kopf["Content-Type"] = "application/x-www-form-urlencoded"
+        if data is not None:
+            body = urlencode(data)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
         if ticket:
-            wert = quote(ticket, safe="")
-            namen = ["PVEAuthCookie"] if self.pve else ["PBSAuthCookie", "__Host-PBSAuthCookie"]
-            kopf["Cookie"] = "; ".join(f"{n}={wert}" for n in namen)
-        verb = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=20, context=self.ctx)
+            value = quote(ticket, safe="")
+            names = ["PVEAuthCookie"] if self.pve else ["PBSAuthCookie", "__Host-PBSAuthCookie"]
+            headers["Cookie"] = "; ".join(f"{n}={value}" for n in names)
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=20, context=self.ctx)
         try:
-            verb.request(methode, "/api2/json" + pfad, body, kopf)
-            antwort = verb.getresponse()
-            inhalt = antwort.read(1 << 20)
-            if antwort.status in (401, 403):
-                raise Fehler("Anmeldung fehlgeschlagen.")
-            if antwort.status != 200:
-                raise Fehler(f"Proxmox antwortet mit Fehler {antwort.status}.")
-            data = json.loads(inhalt).get("data")
-            return data, antwort.headers.get_all("Set-Cookie") or []
+            conn.request(method, "/api2/json" + path, body, headers)
+            answer = conn.getresponse()
+            content = answer.read(1 << 20)
+            if answer.status in (401, 403):
+                raise Problem("Sign-in failed.", "Anmeldung fehlgeschlagen.")
+            if answer.status != 200:
+                raise Problem(f"Proxmox answers with error {answer.status}.",
+                              f"Proxmox antwortet mit Fehler {answer.status}.")
+            return json.loads(content).get("data"), answer.headers.get_all("Set-Cookie") or []
         except (OSError, http.client.HTTPException, ValueError, AttributeError) as ex:
-            log(f"API {pfad}: {ex}")
-            raise Fehler("Die Proxmox-Anmeldung ist gerade nicht erreichbar.") from None
+            log(f"API {path}: {ex}")
+            raise Problem("The Proxmox sign-in cannot be reached right now.",
+                          "Die Proxmox-Anmeldung ist gerade nicht erreichbar.") from None
         finally:
-            verb.close()
+            conn.close()
 
     def realms(self):
         try:
-            data, _ = self.ruf("GET", "/access/domains")
-            liste = [(d["realm"], d.get("comment") or d["realm"]) for d in data]
-            if liste:
-                return sorted(liste, key=lambda x: x[0] != "pam")
-        except (Fehler, KeyError, TypeError):
+            data, _ = self.call("GET", "/access/domains")
+            found = [(d["realm"], d.get("comment") or d["realm"]) for d in data]
+            if found:
+                return sorted(found, key=lambda x: x[0] != "pam")
+        except (Problem, KeyError, TypeError):
             pass
         return [("pam", "Linux PAM"), ("pve", "Proxmox VE") if self.pve else ("pbs", "Backup Server")]
 
-    def ticket(self, benutzer, passwort, challenge=None):
-        daten = {"username": benutzer, "password": passwort}
+    def ticket(self, user, password, challenge=None):
+        data = {"username": user, "password": password}
         if challenge:
-            daten["tfa-challenge"] = challenge
-        data, cookies = self.ruf("POST", "/access/ticket", daten)
-        data = data or {}
-        ticket = data.get("ticket")
+            data["tfa-challenge"] = challenge
+        answer, cookies = self.call("POST", "/access/ticket", data)
+        answer = answer or {}
+        ticket = answer.get("ticket")
         if not ticket:
             for c in cookies:
-                name, _, wert = c.split(";")[0].partition("=")
-                if name.endswith("AuthCookie") and wert:
-                    ticket = unquote(wert)
+                name, _, value = c.split(";")[0].partition("=")
+                if name.endswith("AuthCookie") and value:
+                    ticket = unquote(value)
         if not ticket:
-            raise Fehler("Anmeldung fehlgeschlagen.")
-        if data.get("NeedTFA") or ":!tfa!" in ticket:
+            raise Problem("Sign-in failed.", "Anmeldung fehlgeschlagen.")
+        if answer.get("NeedTFA") or ":!tfa!" in ticket:
             if challenge:
-                raise Fehler("Anmeldung fehlgeschlagen.")
-            raise ZweiterFaktor(ticket)
-        # Der Benutzername aus der Antwort zählt, nicht der eingegebene
-        return ticket, data.get("username") or benutzer
+                raise Problem("Sign-in failed.", "Anmeldung fehlgeschlagen.")
+            raise SecondFactor(ticket)
+        # The user name in the answer counts, not the one that was typed
+        return ticket, answer.get("username") or user
 
-    def darf(self, ticket):
+    def allowed(self, ticket):
         if self.pve:
-            pfad = "/nodes/" + socket.gethostname().split(".")[0]
-            noetig = {"Sys.Modify", "Sys.PowerMgmt"}
+            path = "/nodes/" + socket.gethostname().split(".")[0]
+            needed = {"Sys.Modify", "Sys.PowerMgmt"}
         else:
-            pfad = "/system"
-            noetig = {"Sys.Modify", "Sys.PowerManagement"}
-        data, _ = self.ruf("GET", "/access/permissions?path=" + quote(pfad, safe=""), ticket=ticket)
-        # Der Wert sagt nur, ob das Recht vererbt wird. Es zählt, ob es da ist.
-        rechte = (data or {}).get(pfad) or {}
-        return noetig <= set(rechte)
+            path = "/system"
+            needed = {"Sys.Modify", "Sys.PowerManagement"}
+        data, _ = self.call("GET", "/access/permissions?path=" + quote(path, safe=""), ticket=ticket)
+        # The value only says whether the privilege propagates. Being listed is what counts.
+        rights = (data or {}).get(path) or {}
+        return needed <= set(rights)
 
 
-# --- Befehle an den root-Teil -------------------------------------------------
+# --- Commands to the root part ---------------------------------------------------
 
-def befehl(zeile):
+def command(lang, line):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(310)
         try:
             s.connect(SOCKET)
-            s.sendall(zeile.encode() + b"\n")
+            s.sendall(f"{lang} {line}\n".encode())
             s.shutdown(socket.SHUT_WR)
-            teile = []
+            parts = []
             while True:
-                stueck = s.recv(65536)
-                if not stueck:
+                part = s.recv(65536)
+                if not part:
                     break
-                teile.append(stueck)
+                parts.append(part)
         except OSError as ex:
             log(f"Socket: {ex}")
-            raise Fehler("Der Update-Dienst antwortet nicht.") from None
-    kopf, _, rest = b"".join(teile).decode("utf-8", "replace").partition("\n")
-    if kopf == "OK":
+            parts = []
+    head, _, rest = b"".join(parts).decode("utf-8", "replace").partition("\n")
+    if head == "OK":
         return rest
-    raise Fehler(kopf.removeprefix("FEHLER ") or "Der Update-Dienst antwortet nicht.")
+    if head.startswith("ERROR "):
+        raise Problem(head.removeprefix("ERROR ") + ".")
+    raise Problem("The update service does not answer.", "Der Update-Dienst antwortet nicht.")
 
 
-def status():
-    st = {"ALTCRON": [], "CTDA": []}
-    for zeile in befehl("status").splitlines():
-        name, _, wert = zeile.partition("=")
-        if name == "ALTCRON":
-            st["ALTCRON"].append(wert)
-        elif name == "CTDA":
-            st["CTDA"].append((wert.split("|", 3) + [""] * 3)[:4])
+def status(lang):
+    st = {"OLDCRON": [], "CTDATA": []}
+    for line in command(lang, "status").splitlines():
+        name, _, value = line.partition("=")
+        if name == "OLDCRON":
+            st["OLDCRON"].append(value)
+        elif name == "CTDATA":
+            st["CTDATA"].append((value.split("|", 3) + [""] * 3)[:4])
         else:
-            st[name] = wert
+            st[name] = value
     return st
 
 
-# --- Sitzungen ----------------------------------------------------------------
+# --- Sessions --------------------------------------------------------------------
 
-class Sitzungen:
+class Sessions:
     def __init__(self):
-        self.schloss = threading.Lock()
-        self.offen = {}      # Schlüssel -> dict
-        self.versuche = {}   # Adresse -> [Zeitpunkte]
+        self.lock = threading.Lock()
+        self.open = {}       # key -> dict
+        self.attempts = {}   # address -> [times]
 
-    def _putzen(self):
-        jetzt = time.monotonic()
-        self.offen = {k: v for k, v in self.offen.items()
-                      if jetzt - v["zuletzt"] < LEERLAUF and jetzt - v["seit"] < MAX_DAUER}
-        self.versuche = {a: t for a, t in
-                         ((a, [x for x in t if jetzt - x < SPERRZEIT]) for a, t in self.versuche.items())
-                         if t}
+    def _clean(self):
+        now = time.monotonic()
+        self.open = {k: v for k, v in self.open.items()
+                     if now - v["last"] < IDLE and now - v["since"] < MAX_AGE}
+        recent = {a: [x for x in t if now - x < BLOCK_TIME] for a, t in self.attempts.items()}
+        self.attempts = {a: t for a, t in recent.items() if t}
 
-    def neu(self, **werte):
-        with self.schloss:
-            self._putzen()
-            if len(self.offen) >= 200:
-                raise Fehler("Zu viele offene Sitzungen, bitte später erneut versuchen.")
-            schluessel = secrets.token_urlsafe(32)
-            jetzt = time.monotonic()
-            self.offen[schluessel] = dict(werte, seit=jetzt, zuletzt=jetzt,
-                                          csrf=secrets.token_urlsafe(32), meldung=None)
-            return schluessel
+    def new(self, **values):
+        with self.lock:
+            self._clean()
+            if len(self.open) >= 200:
+                raise Problem("Too many open sessions, please try again later.",
+                              "Zu viele offene Sitzungen, bitte später erneut versuchen.")
+            key = secrets.token_urlsafe(32)
+            now = time.monotonic()
+            self.open[key] = dict(values, since=now, last=now, csrf=secrets.token_urlsafe(32), message=None)
+            return key
 
-    def holen(self, schluessel):
-        with self.schloss:
-            self._putzen()
-            s = self.offen.get(schluessel or "")
+    def get(self, key):
+        with self.lock:
+            self._clean()
+            s = self.open.get(key or "")
             if s:
-                s["zuletzt"] = time.monotonic()
+                s["last"] = time.monotonic()
             return s
 
-    def weg(self, schluessel):
-        with self.schloss:
-            self.offen.pop(schluessel or "", None)
+    def drop(self, key):
+        with self.lock:
+            self.open.pop(key or "", None)
 
-    def versuch(self, adresse):
-        """Zählt vorab, damit parallele Anfragen die Grenze nicht umgehen."""
-        with self.schloss:
-            self._putzen()
-            liste = self.versuche.setdefault(adresse, [])
-            if len(liste) >= MAX_FEHLVERSUCHE:
-                raise Fehler("Zu viele Fehlversuche. Bitte fünf Minuten warten.")
-            liste.append(time.monotonic())
+    def attempt(self, address):
+        """Counts beforehand, so that parallel requests cannot get around the limit."""
+        with self.lock:
+            self._clean()
+            times = self.attempts.setdefault(address, [])
+            if len(times) >= MAX_FAILURES:
+                raise Problem("Too many failed attempts. Please wait five minutes.",
+                              "Zu viele Fehlversuche. Bitte fünf Minuten warten.")
+            times.append(time.monotonic())
 
-    def erfolg(self, adresse):
-        with self.schloss:
-            self.versuche.pop(adresse, None)
+    def success(self, address):
+        with self.lock:
+            self.attempts.pop(address, None)
 
 
-# --- Seiten -------------------------------------------------------------------
+# --- Pages -------------------------------------------------------------------
 
 CSS = """
 :root{color-scheme:light dark;--bg:#f3f4f6;--card:#fff;--fg:#1c2430;--mut:#5b6675;--line:#d5dae1;
@@ -252,19 +268,19 @@ h1{font-size:1.35rem;margin:0}h2{font-size:1.05rem;margin:0 0 .75rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.1rem;margin-bottom:1rem}
 .mut{color:var(--mut)}.big{font-size:1.25rem;font-weight:600}
 fieldset{border:0;padding:0;margin:0 0 1.1rem}legend,.lab{font-weight:600;padding:0;margin-bottom:.4rem;display:block}
-.tage{display:grid;grid-template-columns:repeat(7,1fr);gap:.4rem}
-.tage input{position:absolute;opacity:0}
-.tage span{display:block;text-align:center;padding:.55rem 0;border:1px solid var(--line);border-radius:8px;cursor:pointer}
-.tage input:checked+span{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
-.tage input:focus-visible+span{outline:3px solid var(--fg);outline-offset:2px}
-.wahl{display:flex;gap:.6rem;align-items:flex-start;padding:.3rem 0}
-.wahl input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;accent-color:var(--acc);flex:none}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:.4rem}
+.days input{position:absolute;opacity:0}
+.days span{display:block;text-align:center;padding:.55rem 0;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.days input:checked+span{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
+.days input:focus-visible+span{outline:3px solid var(--fg);outline-offset:2px}
+.choice{display:flex;gap:.6rem;align-items:flex-start;padding:.3rem 0}
+.choice input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;accent-color:var(--acc);flex:none}
 input[type=text],input[type=password],input[type=time],select{font:inherit;color:inherit;background:var(--bg);
 border:1px solid var(--line);border-radius:8px;padding:.5rem .7rem;width:100%}input[type=time]{width:9rem}
 button{font:inherit;padding:.55rem 1.1rem;border-radius:8px;border:1px solid var(--line);background:var(--card);
-color:var(--fg);cursor:pointer}button.haupt{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
+color:var(--fg);cursor:pointer}footer{margin:1.5rem 0}button.primary{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}
 :is(button,input,select,a,summary):focus-visible{outline:3px solid var(--fg);outline-offset:2px}
-details{margin-top:.9rem}summary{cursor:pointer}.reihe{display:flex;flex-wrap:wrap;gap:.6rem}.meldung{border-left:4px solid var(--ok)}.meldung.bad{border-color:var(--bad)}
+details{margin-top:.9rem}summary{cursor:pointer}.row{display:flex;flex-wrap:wrap;gap:.6rem}.msg{border-left:4px solid var(--ok)}.msg.bad{border-color:var(--bad)}
 .warn{background:var(--warn);color:var(--warnfg)}.ok{color:var(--ok)}.bad{color:var(--bad)}
 pre{overflow:auto;max-height:26rem;margin:0;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}
 ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
@@ -272,183 +288,265 @@ ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
 """
 
 
-def seite(titel, inhalt, neuladen=False):
-    refresh = '<meta http-equiv="refresh" content="10">' if neuladen else ""
-    return (f'<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
+def page(lang, title, content, reload=False):
+    refresh = '<meta http-equiv="refresh" content="10">' if reload else ""
+    other, name = ("en", "English") if lang == "de" else ("de", "Deutsch")
+    footer = (f'<footer class="mut"><a href="/?lang={other}" hreflang="{other}" lang="{other}">{name}</a> · '
+              f'<a href="{SOURCE_URL}" rel="noreferrer">{pick(lang, "Source code", "Quelltext")} (AGPL-3.0)</a> · '
+              f'{pick(lang, "Not an official Proxmox project", "Kein offizielles Proxmox-Projekt")}</footer>')
+    return (f'<!DOCTYPE html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">{refresh}'
-            f"<title>{e(titel)}</title><style>{CSS}</style></head><body><main>{inhalt}</main></body></html>")
+            f"<title>{e(title)}</title><style>{CSS}</style></head><body><main>{content}{footer}</main></body></html>")
 
 
-def meldung_html(m):
-    if not m:
-        return ""
-    art, text = m
-    return f'<p class="card meldung {"" if art == "ok" else "bad"}" role="status">{e(text)}</p>'
+def message_html(good, text):
+    return f'<p class="card msg {"" if good else "bad"}" role="status">{e(text)}</p>' if text else ""
 
 
-def zeitpunkt(sek):
+def point_in_time(lang, seconds):
     try:
-        t = datetime.fromtimestamp(int(sek))
+        t = datetime.fromtimestamp(int(seconds))
     except (ValueError, OverflowError, OSError):
         return ""
-    return f"{WOCHENTAG[t.weekday()]}, {t:%d.%m.%Y, %H:%M} Uhr"
+    day = pick(lang, *DAYS[t.weekday()])
+    if lang == "de":
+        return f"{day}, {t:%d.%m.%Y, %H:%M} Uhr"
+    return f"{day}, {t.day} {MONTHS[t.month - 1]} {t:%Y, %H:%M}"
 
 
-def login_seite(realms, fehler=None, name=""):
-    optionen = "".join(f'<option value="{e(r)}">{e(t)}</option>' for r, t in realms)
-    return seite("Anmelden", f"""<div class="login"><h1>Proxmox Auto-Update</h1>
-<p class="mut">Mit deinem Proxmox-Konto anmelden.</p>{meldung_html(("bad", fehler) if fehler else None)}
+def login_page(lang, realms, error=None, name=""):
+    options = "".join(f'<option value="{e(r)}">{e(t)}</option>' for r, t in realms)
+    return page(lang, pick(lang, "Sign in", "Anmelden"), f"""<div class="login"><h1>Proxmox Auto-Update</h1>
+<p class="mut">{pick(lang, "Sign in with your Proxmox account.", "Mit deinem Proxmox-Konto anmelden.")}</p>
+{message_html(False, error)}
 <form class="card" method="post" action="/login">
-<fieldset><label class="lab" for="n">Benutzer</label>
+<fieldset><label class="lab" for="n">{pick(lang, "User", "Benutzer")}</label>
 <input id="n" type="text" name="name" value="{e(name)}" autocomplete="username" required autofocus></fieldset>
-<fieldset><label class="lab" for="p">Passwort</label>
-<input id="p" type="password" name="passwort" autocomplete="current-password" required></fieldset>
-<fieldset><label class="lab" for="r">Bereich</label><select id="r" name="realm">{optionen}</select></fieldset>
-<button class="haupt">Anmelden</button></form></div>""")
+<fieldset><label class="lab" for="p">{pick(lang, "Password", "Passwort")}</label>
+<input id="p" type="password" name="password" autocomplete="current-password" required></fieldset>
+<fieldset><label class="lab" for="r">{pick(lang, "Realm", "Bereich")}</label>
+<select id="r" name="realm">{options}</select></fieldset>
+<button class="primary">{pick(lang, "Sign in", "Anmelden")}</button></form></div>""")
 
 
-def tfa_seite(csrf, fehler=None):
-    return seite("Zweiter Faktor", f"""<div class="login"><h1>Zweiter Faktor</h1>
-{meldung_html(("bad", fehler) if fehler else None)}
+def tfa_page(lang, csrf, error=None):
+    title = pick(lang, "Second factor", "Zweiter Faktor")
+    return page(lang, title, f"""<div class="login"><h1>{title}</h1>
+{message_html(False, error)}
 <form class="card" method="post" action="/tfa"><input type="hidden" name="csrf" value="{e(csrf)}">
-<fieldset><label class="lab" for="c">Code aus der App oder Wiederherstellungsschlüssel</label>
+<fieldset><label class="lab" for="c">{pick(lang, "Code from the app or recovery key",
+                                           "Code aus der App oder Wiederherstellungsschlüssel")}</label>
 <input id="c" type="text" name="code" autocomplete="one-time-code" required autofocus></fieldset>
-<button class="haupt">Weiter</button></form>
-<p class="mut">Sicherheitsschlüssel (WebAuthn) gehen hier nicht.</p></div>""")
+<button class="primary">{pick(lang, "Continue", "Weiter")}</button></form>
+<p class="mut">{pick(lang, "Security keys (WebAuthn) do not work here.",
+                     "Sicherheitsschlüssel (WebAuthn) gehen hier nicht.")}</p></div>""")
 
 
-def knopf(csrf, ziel, text, klasse=""):
-    return (f'<form method="post" action="{ziel}"><input type="hidden" name="csrf" value="{e(csrf)}">'
-            f'<button class="{klasse}">{e(text)}</button></form>')
+def button(csrf, target, text, css=""):
+    return (f'<form method="post" action="{target}"><input type="hidden" name="csrf" value="{e(csrf)}">'
+            f'<button class="{css}">{e(text)}</button></form>')
 
 
-def kopf_html(s, knoten):
-    return (f'<header><div><h1>Proxmox Auto-Update</h1><span class="mut">{e(knoten)} · {e(s["name"])}</span></div>'
-            f'{knopf(s["csrf"], "/logout", "Abmelden")}</header>')
+def header_html(lang, s, info=""):
+    line = " · ".join(filter(None, (info, s["name"])))
+    return (f'<header><div><h1>Proxmox Auto-Update</h1><span class="mut">{e(line)}</span></div>'
+            f'{button(s["csrf"], "/logout", pick(lang, "Sign out", "Abmelden"))}</header>')
 
 
-SYSTEME = {"debian": "Debian", "devuan": "Devuan", "ubuntu": "Ubuntu", "alpine": "Alpine",
+SYSTEMS = {"debian": "Debian", "devuan": "Devuan", "ubuntu": "Ubuntu", "alpine": "Alpine",
            "centos": "CentOS, Alma, Rocky", "fedora": "Fedora", "opensuse": "openSUSE",
-           "archlinux": "Arch Linux", "gentoo": "Gentoo", "nixos": "NixOS", "unmanaged": "Unbekanntes System"}
-OHNE_UPDATE = {"gentoo", "nixos"}
+           "archlinux": "Arch Linux", "gentoo": "Gentoo", "nixos": "NixOS"}
+UNSUPPORTED = {"gentoo", "nixos"}
 
 
-def container_html(c, st):
+def containers_html(lang, csrf, st):
     if "CT" not in st:
         return ""
-    gewaehlt = st.get("CT_LISTE", "").split(",")
-    zeilen = []
-    for nr, zustand, system, name in st["CTDA"]:
-        geht = system not in OHNE_UPDATE
-        info = SYSTEME.get(system, system)
-        if not geht:
-            info += ", wird nicht unterstützt"
-        elif zustand != "running":
-            info += ", gestoppt, wird übersprungen"
-        zeilen.append(f'<label class="wahl"><input type="checkbox" name="ct" value="{e(nr)}"'
-                      f'{" checked" if geht and nr in gewaehlt else ""}{"" if geht else " disabled"}>'
-                      f'<span>{e(nr)} {e(name)}<br><span class="mut">{e(info)}</span></span></label>')
-    liste = "".join(zeilen) or '<p class="mut">Auf diesem Host gibt es keine Container.</p>'
-    return f"""<form class="card" method="post" action="/container"><h2>LXC-Container</h2>
-<input type="hidden" name="csrf" value="{e(c)}">
-<fieldset><label class="wahl"><input type="checkbox" name="an" value="ja"{" checked" if st["CT"] == "ja" else ""}>
-<span>Ausgewählte Container mit aktualisieren<br><span class="mut">Läuft vor dem Host-Update. Aktualisiert die Pakete
-des Systems, nicht Docker-Images oder von Hand installierte Programme.</span></span></label></fieldset>
-<fieldset><legend>Welche Container</legend>{liste}</fieldset>
-<fieldset><legend>Sicherheit</legend><label class="wahl"><input type="checkbox" name="ohnesnap" value="ja"
-{"checked" if st.get("CT_OHNE_SNAP") == "ja" else ""}><span>Auch ohne Snapshot aktualisieren<br>
-<span class="mut">Vor jedem Update entsteht ein Snapshot, der letzte bleibt liegen. Kann der Speicher das nicht,
-wird der Container übersprungen, außer du setzt diesen Haken.</span></span></label></fieldset>
-<button class="haupt">Container speichern</button></form>"""
+    chosen = st.get("CT_LIST", "").split(",")
+    rows = []
+    for number, state, system, name in st["CTDATA"]:
+        works = system not in UNSUPPORTED
+        info = SYSTEMS.get(system) or pick(lang, "Unknown system", "Unbekanntes System")
+        if not works:
+            info += pick(lang, ", not supported", ", wird nicht unterstützt")
+        elif state != "running":
+            info += pick(lang, ", stopped, will be skipped", ", gestoppt, wird übersprungen")
+        rows.append(f'<label class="choice"><input type="checkbox" name="ct" value="{e(number)}"'
+                    f'{" checked" if works and number in chosen else ""}{"" if works else " disabled"}>'
+                    f'<span>{e(number)} {e(name)}<br><span class="mut">{e(info)}</span></span></label>')
+    listing = "".join(rows) or '<p class="mut">' + pick(
+        lang, "There are no containers on this host.", "Auf diesem Host gibt es keine Container.") + "</p>"
+    return f"""<form class="card" method="post" action="/containers">
+<h2>{pick(lang, "LXC containers", "LXC-Container")}</h2><input type="hidden" name="csrf" value="{e(csrf)}">
+<fieldset><label class="choice"><input type="checkbox" name="on" value="yes"{" checked" if st["CT"] == "yes" else ""}>
+<span>{pick(lang, "Update selected containers too", "Ausgewählte Container mit aktualisieren")}<br>
+<span class="mut">{pick(lang, "Runs before the host update. Updates the system packages, not Docker images or "
+                        "programs installed by hand.",
+                        "Läuft vor dem Host-Update. Aktualisiert die Pakete des Systems, nicht Docker-Images oder "
+                        "von Hand installierte Programme.")}</span></span></label></fieldset>
+<fieldset><legend>{pick(lang, "Which containers", "Welche Container")}</legend>{listing}</fieldset>
+<fieldset><legend>{pick(lang, "Safety", "Sicherheit")}</legend>
+<label class="choice"><input type="checkbox" name="nosnap" value="yes"{" checked" if st.get("CT_NO_SNAP") == "yes" else ""}>
+<span>{pick(lang, "Update even without a snapshot", "Auch ohne Snapshot aktualisieren")}<br>
+<span class="mut">{pick(lang, "A snapshot is taken before each update, and the latest one is kept. If the storage "
+                        "cannot do that, the container is skipped unless you tick this box.",
+                        "Vor jedem Update entsteht ein Snapshot, der letzte bleibt liegen. Kann der Speicher das "
+                        "nicht, wird der Container übersprungen, außer du setzt diesen Haken.")}</span></span></label></fieldset>
+<button class="primary">{pick(lang, "Save containers", "Container speichern")}</button></form>"""
 
 
-def haupt_seite(s, st, meldung):
-    c = s["csrf"]
-    aktiv = st.get("AKTIV") == "ja"
-    laeuft = st.get("LAEUFT") == "ja"
-    if laeuft:
-        zustand = '<div class="big">Update läuft gerade</div><div class="mut">Die Seite lädt sich selbst neu.</div>'
-    elif aktiv:
-        zustand = ('<div class="mut">Nächstes Update</div>'
-                   f'<div class="big">{e(zeitpunkt(st.get("NAECHSTER")) or "geplant")}</div>')
+def main_page(lang, s, st, message):
+    def t(en, de):
+        return pick(lang, en, de)
+
+    csrf = s["csrf"]
+    active = st.get("ACTIVE") == "yes"
+    running = st.get("RUNNING") == "yes"
+    restart = st.get("RESTART") == "yes"
+    if running:
+        state = (f'<div class="big">{t("Update is running", "Update läuft gerade")}</div>'
+                 f'<div class="mut">{t("This page reloads by itself.", "Die Seite lädt sich selbst neu.")}</div>')
+    elif active:
+        state = (f'<div class="mut">{t("Next update", "Nächstes Update")}</div><div class="big">'
+                 f'{e(point_in_time(lang, st.get("NEXT")) or t("scheduled", "geplant"))}</div>')
     else:
-        zustand = '<div class="big">Kein Zeitplan aktiv</div><div class="mut">Wähle unten Tag und Uhrzeit.</div>'
-    wann, _, was = st.get("LETZTER", "").partition(" ")
-    if was:
-        zustand += f'<p class="mut">Letzter Lauf: {e(zeitpunkt(wann))}<br>{e(was)}</p>'
+        state = (f'<div class="big">{t("No schedule active", "Kein Zeitplan aktiv")}</div>'
+                 f'<div class="mut">{t("Choose day and time below.", "Wähle unten Tag und Uhrzeit.")}</div>')
+    when, _, what = st.get("LAST", "").partition(" ")
+    if what:
+        state += f'<p class="mut">{t("Last run", "Letzter Lauf")}: {e(point_in_time(lang, when))}<br>{e(what)}</p>'
 
-    alt = ""
-    if st["ALTCRON"]:
-        zeilen = "\n".join(st["ALTCRON"])
-        alt = (f'<section class="card warn"><h2>Es läuft noch ein alter Cron-Eintrag</h2><pre>{e(zeilen)}</pre>'
-               "<p>Er startet zusätzlich ein Update. Beim Stilllegen wird die crontab vorher in /root gesichert.</p>"
-               f'{knopf(c, "/altcron", "Alten Eintrag stilllegen")}</section>')
+    old = ""
+    if st["OLDCRON"]:
+        lines = "\n".join(st["OLDCRON"])
+        old = (f'<section class="card warn"><h2>{t("An old cron entry is still active", "Es läuft noch ein alter Cron-Eintrag")}'
+               f"</h2><pre>{e(lines)}</pre><p>" +
+               t("It starts an additional update. Before it is disabled, the crontab is saved in /root.",
+                 "Er startet zusätzlich ein Update. Beim Stilllegen wird die crontab vorher in /root gesichert.") +
+               f'</p>{button(csrf, "/oldcron", t("Disable old entry", "Alten Eintrag stilllegen"))}</section>')
 
-    gewaehlt = st.get("TAGE", "").split(",")
-    tage = "".join(f'<label><input type="checkbox" name="tag" value="{w}"{" checked" if w in gewaehlt else ""}>'
-                   f"<span>{t}</span></label>" for w, t in TAGE)
-    rhythmus = "".join(f'<label class="wahl"><input type="radio" name="rhythmus" value="{w}"'
-                       f'{" checked" if w == st.get("RHYTHMUS") else ""}><span>{t}</span></label>' for w, t in RHYTHMEN)
-    cluster = ('<p class="mut">Gilt nur für diesen Knoten. Im Cluster startet immer nur ein Knoten neu.</p>'
-               if st.get("CLUSTER") == "ja" else "")
-    aus = knopf(c, "/aus", "Zeitplan abschalten") if aktiv else ""
-    start = "" if laeuft else (
-        '<details><summary>Jetzt aktualisieren …</summary><p>Das Update startet sofort'
-        + (", danach startet der Host bei Bedarf neu." if st.get("NEUSTART") == "ja" else ", ohne Neustart.")
-        + f'</p>{knopf(c, "/starten", "Ja, jetzt aktualisieren", "haupt")}</details>')
-    return seite("Proxmox Auto-Update", f"""{kopf_html(s, " · ".join(filter(None, (TYPEN.get(st.get("TYP")), st.get("KNOTEN")))))}{meldung_html(meldung)}
-<section class="card">{zustand}</section>{alt}
-<form class="card" method="post" action="/setzen"><h2>Zeitplan</h2><input type="hidden" name="csrf" value="{e(c)}">
-<fieldset><legend>Wochentage</legend><div class="tage">{tage}</div></fieldset>
-<fieldset><label class="lab" for="z">Uhrzeit</label>
-<input id="z" type="time" name="zeit" value="{e(st.get("ZEIT", ""))}" required></fieldset>
-<fieldset><legend>Wie oft</legend>{rhythmus}</fieldset>
-<fieldset><legend>Neustart</legend><label class="wahl"><input type="checkbox" name="neustart" value="ja"
-{"checked" if st.get("NEUSTART") == "ja" else ""}><span>Automatisch neu starten, wenn es nötig ist<br>
-<span class="mut">{HINWEIS_PBS if st.get("TYP") == "pbs" else HINWEIS_PVE}</span></span></label></fieldset>
-<button class="haupt">{"Speichern" if aktiv else "Zeitplan einschalten"}</button>{cluster}</form>
-{container_html(c, st)}
-<section class="card"><h2>Aktionen</h2><div class="reihe">
-{knopf(c, "/pruefen", "Neustart-Bedingungen prüfen")}
-<form method="get" action="/protokoll"><button>Protokoll</button></form>{aus}</div>{start}
-<details><summary>Komplett entfernen …</summary><p>Löscht Zeitplan, Einstellungen und diese Weboberfläche vom Host.
-Installierte Updates und Container-Snapshots bleiben. Einen stillgelegten alten Cron-Eintrag musst du selbst wieder einschalten.</p>{knopf(c, "/entfernen", "Ja, alles entfernen")}</details></section>
-<footer class="mut">Version {e(st.get("VERSION", ""))} · <a href="https://github.com/soleil0815/pve-pbs-autoupdate" rel="noreferrer">Quelltext (AGPL-3.0)</a> · Kein offizielles Proxmox-Projekt</footer>""", laeuft)
+    news = ""
+    if st.get("NEWVERSION"):
+        news = (f'<section class="card msg"><h2>{t("New version", "Neue Version")} {e(st["NEWVERSION"])}</h2><p>' +
+                t("To update, run this as root on the host. Your settings are kept.",
+                  "Zum Aktualisieren als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
+                f'</p><pre>{e(INSTALL)}</pre><p><a href="{SOURCE_URL}/blob/main/CHANGELOG.md" rel="noreferrer">'
+                f'{t("What has changed", "Was sich geändert hat")}</a></p></section>')
+
+    chosen = st.get("DAYS", "").split(",")
+    days = "".join(f'<label><input type="checkbox" name="day" value="{en}"{" checked" if en in chosen else ""}>'
+                   f"<span>{t(en, de)}</span></label>" for en, de in DAYS)
+    rhythm = "".join(f'<label class="choice"><input type="radio" name="rhythm" value="{key}"'
+                     f'{" checked" if key == st.get("RHYTHM") else ""}><span>{t(en, de)}</span></label>'
+                     for key, en, de in RHYTHMS)
+    if st.get("TYPE") == "pbs":
+        note = t("Before that, the storage is checked, and that no backup, verification or garbage collection is running.",
+                 "Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup, keine Prüfung und keine "
+                 "Garbage Collection läuft.")
+    else:
+        note = t("Before that, cluster and storage are checked, and that nothing is still running. Guests that are not "
+                 "moved by HA are off for a short time.",
+                 "Vorher wird geprüft, ob Cluster und Speicher in Ordnung sind und nichts mehr läuft. Gäste, die nicht "
+                 "per HA umziehen, gehen dabei kurz aus.")
+    cluster = ""
+    if st.get("CLUSTER") == "yes":
+        cluster = '<p class="mut">' + t("Applies to this node only. In a cluster, only one node restarts at a time.",
+                                        "Gilt nur für diesen Knoten. Im Cluster startet immer nur ein Knoten neu.") + "</p>"
+    off = button(csrf, "/off", t("Switch schedule off", "Zeitplan abschalten")) if active else ""
+    start = ""
+    if not running:
+        after = (t("The update starts right away. After that, the host restarts if needed.",
+                   "Das Update startet sofort, danach startet der Host bei Bedarf neu.") if restart else
+                 t("The update starts right away, without a restart.", "Das Update startet sofort, ohne Neustart."))
+        start = (f'<details><summary>{t("Update now …", "Jetzt aktualisieren …")}</summary><p>{after}</p>'
+                 f'{button(csrf, "/start", t("Yes, update now", "Ja, jetzt aktualisieren"), "primary")}</details>')
+    kind = TYPES.get(st.get("TYPE"))
+    info = " · ".join(filter(None, (kind and t(*kind), st.get("NODE"),
+                                    st.get("VERSION") and f'{t("Version", "Version")} {st["VERSION"]}')))
+    return page(lang, "Proxmox Auto-Update", f"""{header_html(lang, s, info)}{message}
+{news}<section class="card">{state}</section>{old}
+<form class="card" method="post" action="/set"><h2>{t("Schedule", "Zeitplan")}</h2>
+<input type="hidden" name="csrf" value="{e(csrf)}">
+<fieldset><legend>{t("Weekdays", "Wochentage")}</legend><div class="days">{days}</div></fieldset>
+<fieldset><label class="lab" for="z">{t("Time", "Uhrzeit")}</label>
+<input id="z" type="time" name="time" value="{e(st.get("TIME", ""))}" required></fieldset>
+<fieldset><legend>{t("How often", "Wie oft")}</legend>{rhythm}</fieldset>
+<fieldset><legend>{t("Restart", "Neustart")}</legend><label class="choice">
+<input type="checkbox" name="restart" value="yes"{" checked" if restart else ""}>
+<span>{t("Restart automatically if needed", "Automatisch neu starten, wenn es nötig ist")}<br>
+<span class="mut">{note}</span></span></label></fieldset>
+<button class="primary">{t("Save", "Speichern") if active else t("Switch schedule on", "Zeitplan einschalten")}</button>
+{cluster}
+<details><summary>{t("Where to find the schedule on the host", "Wo der Zeitplan auf dem Host steht")}</summary><p>{
+    t("It is a systemd timer, not a cron job. So it does not appear in crontab -l. On the host you can see it with:",
+      "Es ist ein systemd-Timer, kein Cronjob. Deshalb taucht er in crontab -l nicht auf. Auf dem Host siehst du ihn mit:")}</p>
+<pre>systemctl list-timers 'pve-auto-update*'</pre><p>{t("Log of the runs:", "Protokoll der Läufe:")}</p>
+<pre>journalctl -u pve-auto-update</pre></details></form>
+{containers_html(lang, csrf, st)}
+<form class="card" method="post" action="/news"><h2>{t("New versions of this tool", "Neue Versionen dieses Tools")}</h2>
+<input type="hidden" name="csrf" value="{e(csrf)}">
+<fieldset><label class="choice"><input type="checkbox" name="news" value="yes"{" checked" if st.get("NEWS") == "yes" else ""}>
+<span>{t("Tell me about new versions", "Über neue Versionen benachrichtigen")}<br><span class="mut">{
+    t("Looks on GitHub once a day and sends root one mail per version. Proxmox passes it on to your notification "
+      "targets. Nothing is installed by itself.",
+      "Schaut einmal am Tag bei GitHub nach und schickt root je Version eine Mail. Proxmox leitet sie an deine "
+      "Benachrichtigungsziele weiter. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
+<button class="primary">{t("Save", "Speichern")}</button></form>
+<section class="card"><h2>{t("Actions", "Aktionen")}</h2><div class="row">
+{button(csrf, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
+<form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>{off}</div>{start}
+<details><summary>{t("Remove completely …", "Komplett entfernen …")}</summary><p>{
+    t("Deletes schedule, settings and this web interface from the host. Installed updates and container snapshots stay. "
+      "A disabled old cron entry has to be switched on again by hand.",
+      "Löscht Zeitplan, Einstellungen und diese Weboberfläche vom Host. Installierte Updates und Container-Snapshots "
+      "bleiben. Einen stillgelegten alten Cron-Eintrag musst du selbst wieder einschalten.")}</p>
+{button(csrf, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", running)
 
 
-PRUEFUNG = {"cluster_ok": "Cluster", "tasks_ok": "Laufende Aufgaben", "ceph_ok": "Ceph",
-            "zfs_ok": "ZFS", "san_ok": "iSCSI und SAN"}
+CHECKS = {"cluster_ok": ("Cluster", "Cluster"), "tasks_ok": ("Running tasks", "Laufende Aufgaben"),
+          "ceph_ok": ("Ceph", "Ceph"), "zfs_ok": ("ZFS", "ZFS"), "san_ok": ("iSCSI and SAN", "iSCSI und SAN")}
 
 
-def pruef_seite(s, text):
-    zeilen = []
-    for z in text.splitlines():
-        z = re.sub(r"^\S+ \S+ ", "", z)
-        m = re.match(r"\[(OK|FEHLER)\]\s+(\w+)(?:: (.*))?$", z)
-        if m and m[2] in PRUEFUNG:
-            gut = m[1] == "OK"
-            zeilen.append(f'<li><b class="{"ok" if gut else "bad"}">{"In Ordnung" if gut else "Hindernis"}</b> '
-                          f'{e(PRUEFUNG[m[2]])}{": " + e(m[3]) if m[3] else ""}</li>')
+def back(lang):
+    return f'<p><a href="/">{pick(lang, "Back", "Zurück")}</a></p>'
+
+
+def check_page(lang, s, text):
+    rows = []
+    for line in text.splitlines():
+        line = re.sub(r"^\S+ \S+ ", "", line)
+        m = re.match(r"\[(OK|ERROR)\]\s+(\w+)(?:: (.*))?$", line)
+        if m and m[2] in CHECKS:
+            good = m[1] == "OK"
+            word = pick(lang, "Fine", "In Ordnung") if good else pick(lang, "Obstacle", "Hindernis")
+            rows.append(f'<li><b class="{"ok" if good else "bad"}">{word}</b> {pick(lang, *CHECKS[m[2]])}'
+                        f'{": " + e(m[3]) if m[3] else ""}</li>')
         else:
-            zeilen.append(f'<li class="mut">{e(z.removeprefix("[INFO] "))}</li>')
-    return seite("Prüfung", f"""{kopf_html(s, "Prüfung")}<section class="card"><h2>Neustart-Bedingungen</h2>
-<ul>{"".join(zeilen)}</ul></section><p><a href="/">Zurück</a></p>""")
+            rows.append(f'<li class="mut">{e(line.removeprefix("[INFO] "))}</li>')
+    return page(lang, pick(lang, "Check", "Prüfung"), f"""{header_html(lang, s)}<section class="card">
+<h2>{pick(lang, "Restart conditions", "Neustart-Bedingungen")}</h2><ul>{"".join(rows)}</ul></section>{back(lang)}""")
 
 
-def protokoll_seite(s, text):
-    return seite("Protokoll", f"""{kopf_html(s, "Protokoll")}<section class="card">
-<pre tabindex="0">{e(text) or "Noch keine Einträge."}</pre></section><p><a href="/">Zurück</a></p>""")
+def log_page(lang, s, text):
+    title = pick(lang, "Log", "Protokoll")
+    return page(lang, title, f"""{header_html(lang, s)}<section class="card"><h2>{title}</h2>
+<pre tabindex="0">{e(text) or pick(lang, "No entries yet.", "Noch keine Einträge.")}</pre></section>{back(lang)}""")
 
 
-# --- HTTP ---------------------------------------------------------------------
+def simple_page(lang, en, de):
+    text = pick(lang, en, de)
+    return page(lang, text, f"<p>{e(text)}</p>{back(lang)}")
+
+
+# --- HTTP ------------------------------------------------------------------------
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
 
     def __init__(self, port, ctx, api):
-        self.ctx, self.api, self.sitzungen = ctx, api, Sitzungen()
-        self.plaetze = threading.BoundedSemaphore(32)
+        self.ctx, self.api, self.sessions = ctx, api, Sessions()
+        self.slots = threading.BoundedSemaphore(32)
         try:
             self.address_family = socket.AF_INET6
             super().__init__(("::", port), Handler)
@@ -462,25 +560,30 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
     def process_request(self, request, client_address):
-        if not self.plaetze.acquire(blocking=False):
+        if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self.plaetze.release()
+            self.slots.release()
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.plaetze.release()
+            self.slots.release()
 
     def handle_error(self, request, client_address):
         ex = sys.exc_info()[1]
-        if not isinstance(ex, OSError):     # abgebrochene Verbindungen sind normal
-            log(f"Fehler: {type(ex).__name__}: {ex}")
+        if not isinstance(ex, OSError):     # broken connections are normal
+            log(f"Error: {type(ex).__name__}: {ex}")
+
+
+ACTIONS = {"/off": ("off", "Schedule switched off.", "Zeitplan abgeschaltet."),
+           "/start": ("start", "Update started.", "Update gestartet."),
+           "/oldcron": ("oldcron", "Old entry disabled.", "Alter Eintrag stillgelegt.")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -488,7 +591,7 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def setup(self):
-        # TLS erst hier im eigenen Thread, sonst blockiert ein Client alle anderen
+        # TLS here in the thread of its own, otherwise one client blocks all others
         self.request.settimeout(15)
         self.request = self.server.ctx.wrap_socket(self.request, server_side=True)
         super().setup()
@@ -503,165 +606,183 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     @property
-    def adresse(self):
+    def address(self):
         return self.client_address[0].removeprefix("::ffff:")
 
-    def senden(self, inhalt, code=200, kopf=()):
-        daten = inhalt.encode()
-        self.send_response(code)
-        for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(daten))),
-                     ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
-                     ("X-Frame-Options", "DENY"), ("Referrer-Policy", "same-origin"),
-                     ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
-                      "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"), *kopf):
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(daten)
-
-    def weiter(self, cookie=None):
-        self.senden("", 303, [("Location", "/")] + ([("Set-Cookie", cookie)] if cookie else []))
-
-    def cookie(self, wert, alter=MAX_DAUER):
-        return f"{COOKIE}={wert}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={alter}"
-
-    def schluessel(self):
+    def read_cookie(self, name):
         try:
-            c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
-            return c[COOKIE].value
+            return http.cookies.SimpleCookie(self.headers.get("Cookie", ""))[name].value
         except (KeyError, http.cookies.CookieError):
             return None
 
-    def login_zeigen(self, fehler=None, name="", code=200):
-        self.senden(login_seite(self.server.api.realms(), fehler, name), code)
+    @property
+    def lang(self):
+        """The language chosen on the page, otherwise the first one of the browser we have."""
+        chosen = self.read_cookie(LANG_COOKIE)
+        if chosen in ("de", "en"):
+            return chosen
+        for part in self.headers.get("Accept-Language", "").split(","):
+            code = part.split(";")[0].strip().lower().split("-")[0]
+            if code in ("de", "en"):
+                return code
+        return "en"
+
+    def send(self, content, code=200, headers=()):
+        data = content.encode()
+        self.send_response(code)
+        for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data))),
+                     ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                     ("X-Frame-Options", "DENY"), ("Referrer-Policy", "same-origin"),
+                     ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
+                      "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"), *headers):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def home(self, cookie=None):
+        self.send("", 303, [("Location", "/")] + ([("Set-Cookie", cookie)] if cookie else []))
+
+    @staticmethod
+    def cookie(value, age=MAX_AGE, name=COOKIE):
+        return f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
 
     def do_GET(self):
-        pfad = urlsplit(self.path).path
-        if pfad not in ("/", "/protokoll"):
-            return self.senden(seite("Nicht gefunden", '<p>Nicht gefunden. <a href="/">Zurück</a></p>'), 404)
-        s = self.server.sitzungen.holen(self.schluessel())
+        lang = self.lang
+        url = urlsplit(self.path)
+        if url.path not in ("/", "/log"):
+            return self.send(simple_page(lang, "Not found.", "Nicht gefunden."), 404)
+        wish = parse_qs(url.query).get("lang", [""])[0]
+        if wish in ("de", "en"):
+            return self.home(self.cookie(wish, 365 * 86400, LANG_COOKIE))
+        s = self.server.sessions.get(self.read_cookie(COOKIE))
         if not s:
-            return self.login_zeigen()
-        if s["stufe"] == "tfa":
-            return self.senden(tfa_seite(s["csrf"]))
+            return self.send(login_page(lang, self.server.api.realms()))
+        if s["stage"] == "tfa":
+            return self.send(tfa_page(lang, s["csrf"]))
         try:
-            if pfad == "/protokoll":
-                return self.senden(protokoll_seite(s, befehl("protokoll")))
-            st = status()
-        except Fehler as ex:
-            return self.senden(seite("Fehler", kopf_html(s, "") + meldung_html(("bad", str(ex)))), 503)
-        meldung, s["meldung"] = s["meldung"], None
-        self.senden(haupt_seite(s, st, meldung))
+            if url.path == "/log":
+                return self.send(log_page(lang, s, command(lang, "log")))
+            st = status(lang)
+        except Problem as ex:
+            return self.send(page(lang, pick(lang, "Error", "Fehler"),
+                                  header_html(lang, s) + message_html(False, ex.text(lang))), 503)
+        message, s["message"] = s["message"], None
+        self.send(main_page(lang, s, st, message_html(message[0], pick(lang, *message[1:])) if message else ""))
 
     do_HEAD = do_GET
 
     def do_POST(self):
+        lang = self.lang
+        refused = "Request refused.", "Anfrage abgelehnt."
         try:
-            laenge = int(self.headers.get("Content-Length", ""))
+            length = int(self.headers.get("Content-Length", ""))
         except ValueError:
-            laenge = -1
-        herkunft = self.headers.get("Origin")
-        if not 0 <= laenge <= MAX_BODY or (herkunft and herkunft != "https://" + self.headers.get("Host", "")):
-            return self.senden(seite("Abgelehnt", "<p>Anfrage abgelehnt.</p>"), 400)
-        felder = parse_qs(self.rfile.read(laenge).decode("utf-8", "replace"), keep_blank_values=True)
-        pfad = urlsplit(self.path).path
-        if pfad == "/login":
-            return self.anmelden(felder)
+            length = -1
+        origin = self.headers.get("Origin")
+        if not 0 <= length <= MAX_BODY or (origin and origin != "https://" + self.headers.get("Host", "")):
+            return self.send(simple_page(lang, *refused), 400)
+        fields = parse_qs(self.rfile.read(length).decode("utf-8", "replace"), keep_blank_values=True)
+        path = urlsplit(self.path).path
+        if path == "/login":
+            return self.sign_in(lang, fields)
 
-        sch = self.schluessel()
-        s = self.server.sitzungen.holen(sch)
+        key = self.read_cookie(COOKIE)
+        s = self.server.sessions.get(key)
         if not s:
-            return self.weiter()
-        if not hmac.compare_digest(felder.get("csrf", [""])[0].encode(), s["csrf"].encode()):
-            return self.senden(seite("Abgelehnt", "<p>Anfrage abgelehnt.</p>"), 403)
-        if pfad == "/logout":
-            self.server.sitzungen.weg(sch)
-            return self.weiter(self.cookie("", 0))
-        if s["stufe"] == "tfa":
-            return self.zweiter_faktor(sch, s, felder) if pfad == "/tfa" else self.weiter()
+            return self.home()
+        if not hmac.compare_digest(fields.get("csrf", [""])[0].encode(), s["csrf"].encode()):
+            return self.send(simple_page(lang, *refused), 403)
+        if path == "/logout":
+            self.server.sessions.drop(key)
+            return self.home(self.cookie("", 0))
+        if s["stage"] == "tfa":
+            return self.second_factor(lang, key, s, fields) if path == "/tfa" else self.home()
 
         try:
-            if pfad == "/pruefen":
-                return self.senden(pruef_seite(s, befehl("pruefen")))
-            if pfad == "/entfernen":
-                befehl("entfernen")
-                log(f"{s['name']} von {self.adresse}: entfernen")
-                return self.senden(seite("Entfernt", '<h1>Proxmox Auto-Update wird entfernt</h1>'
-                                         "<p>Das dauert ein paar Sekunden. Du kannst die Seite schließen.</p>"))
-            if pfad == "/setzen":
-                zeile, text = self.zeitplan(felder), "Zeitplan gespeichert."
-            elif pfad == "/container":
-                zeile, text = self.container(felder), "Container-Auswahl gespeichert."
+            if path == "/check":
+                return self.send(check_page(lang, s, command(lang, "check")))
+            if path == "/uninstall":
+                command(lang, "uninstall")
+                log(f"{s['name']} from {self.address}: uninstall")
+                return self.send(page(lang, "Proxmox Auto-Update", "<h1>" + pick(
+                    lang, "Proxmox Auto-Update is being removed", "Proxmox Auto-Update wird entfernt") + "</h1><p>" + pick(
+                    lang, "This takes a few seconds. You can close this page.",
+                    "Das dauert ein paar Sekunden. Du kannst die Seite schließen.") + "</p>"))
+            if path == "/set":
+                action = self.schedule(fields), "Schedule saved.", "Zeitplan gespeichert."
+            elif path == "/containers":
+                action = self.containers(fields), "Container selection saved.", "Container-Auswahl gespeichert."
+            elif path == "/news":
+                action = f"news {'yes' if 'news' in fields else 'no'}", "Setting saved.", "Einstellung gespeichert."
             else:
-                zeile, text = {"/aus": ("aus", "Zeitplan abgeschaltet."),
-                               "/starten": ("starten", "Update gestartet."),
-                               "/altcron": ("altcron", "Alter Eintrag stillgelegt.")}.get(pfad, (None, None))
-            if zeile:
-                befehl(zeile)
-                log(f"{s['name']} von {self.adresse}: {zeile}")
-                s["meldung"] = ("ok", text)
-        except Fehler as ex:
-            s["meldung"] = ("bad", str(ex))
-        self.weiter()
+                action = ACTIONS.get(path)
+            if action:
+                command(lang, action[0])
+                log(f"{s['name']} from {self.address}: {action[0]}")
+                s["message"] = (True, *action[1:])
+        except Problem as ex:
+            s["message"] = (False, ex.en, ex.de)
+        self.home()
 
     @staticmethod
-    def zeitplan(felder):
-        tage = [w for w, _ in TAGE if w in felder.get("tag", [])]
-        zeit = felder.get("zeit", [""])[0]
-        rhythmus = felder.get("rhythmus", [""])[0]
-        if not tage:
-            raise Fehler("Bitte mindestens einen Wochentag auswählen.")
-        if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", zeit):
-            raise Fehler("Bitte eine gültige Uhrzeit angeben.")
-        if rhythmus not in dict(RHYTHMEN):
-            raise Fehler("Bitte auswählen, wie oft.")
-        return f"setzen {','.join(tage)} {zeit} {rhythmus} {'ja' if 'neustart' in felder else 'nein'}"
+    def schedule(fields):
+        days = [d for d, _ in DAYS if d in fields.get("day", [])]
+        at = fields.get("time", [""])[0]
+        rhythm = fields.get("rhythm", [""])[0]
+        if not days:
+            raise Problem("Please select at least one weekday.", "Bitte mindestens einen Wochentag auswählen.")
+        if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at):
+            raise Problem("Please enter a valid time.", "Bitte eine gültige Uhrzeit angeben.")
+        if rhythm not in [r[0] for r in RHYTHMS]:
+            raise Problem("Please select how often.", "Bitte auswählen, wie oft.")
+        return f"set {','.join(days)} {at} {rhythm} {'yes' if 'restart' in fields else 'no'}"
 
     @staticmethod
-    def container(felder):
-        nummern = [n for n in felder.get("ct", []) if re.fullmatch(r"[1-9][0-9]{2,8}", n)]
-        an = "an" in felder
-        if an and not nummern:
-            raise Fehler("Bitte mindestens einen Container auswählen.")
-        return (f"container {'ja' if an else 'nein'} {','.join(nummern) or '-'} "
-                f"{'ja' if 'ohnesnap' in felder else 'nein'}")
+    def containers(fields):
+        numbers = [n for n in fields.get("ct", []) if re.fullmatch(r"[1-9][0-9]{2,8}", n)]
+        on = "on" in fields
+        if on and not numbers:
+            raise Problem("Please select at least one container.", "Bitte mindestens einen Container auswählen.")
+        return (f"containers {'yes' if on else 'no'} {','.join(numbers) or '-'} "
+                f"{'yes' if 'nosnap' in fields else 'no'}")
 
-    # Anmeldung ------------------------------------------------------------------
+    # Sign-in --------------------------------------------------------------------
 
-    def anmelden(self, felder):
-        name = felder.get("name", [""])[0].strip()
-        realm = felder.get("realm", [""])[0]
-        benutzer = name if "@" in name else f"{name}@{realm}"
+    def sign_in(self, lang, fields):
+        name = fields.get("name", [""])[0].strip()
+        realm = fields.get("realm", [""])[0]
+        user = name if "@" in name else f"{name}@{realm}"
         try:
-            self.server.sitzungen.versuch(self.adresse)
+            self.server.sessions.attempt(self.address)
             try:
-                ticket, konto = self.server.api.ticket(benutzer, felder.get("passwort", [""])[0])
-            except ZweiterFaktor as z:
-                sch = self.server.sitzungen.neu(stufe="tfa", name=benutzer, challenge=z.ticket)
-                return self.weiter(self.cookie(sch))
-            self.fertig(ticket, konto)
-        except Fehler as ex:
-            log(f"Anmeldung abgelehnt: {benutzer[:100]} von {self.adresse}")
-            self.login_zeigen(str(ex), name, 401)
+                ticket, account = self.server.api.ticket(user, fields.get("password", [""])[0])
+            except SecondFactor as f:
+                return self.home(self.cookie(self.server.sessions.new(stage="tfa", name=user, challenge=f.ticket)))
+            self.signed_in(ticket, account)
+        except Problem as ex:
+            log(f"Sign-in refused: {user[:100]} from {self.address}")
+            self.send(login_page(lang, self.server.api.realms(), ex.text(lang), name), 401)
 
-    def zweiter_faktor(self, sch, s, felder):
-        code = felder.get("code", [""])[0].replace(" ", "")
-        art = "totp" if re.fullmatch(r"[0-9]{6,8}", code) else "recovery"
+    def second_factor(self, lang, key, s, fields):
+        code = fields.get("code", [""])[0].replace(" ", "")
+        kind = "totp" if re.fullmatch(r"[0-9]{6,8}", code) else "recovery"
         try:
-            self.server.sitzungen.versuch(self.adresse)
-            ticket, konto = self.server.api.ticket(s["name"], f"{art}:{code}", s["challenge"])
-            self.server.sitzungen.weg(sch)
-            self.fertig(ticket, konto)
-        except Fehler as ex:
-            log(f"Zweiter Faktor abgelehnt: {s['name'][:100]} von {self.adresse}")
-            self.senden(tfa_seite(s["csrf"], str(ex)), 401)
+            self.server.sessions.attempt(self.address)
+            ticket, account = self.server.api.ticket(s["name"], f"{kind}:{code}", s["challenge"])
+            self.server.sessions.drop(key)
+            self.signed_in(ticket, account)
+        except Problem as ex:
+            log(f"Second factor refused: {s['name'][:100]} from {self.address}")
+            self.send(tfa_page(lang, s["csrf"], ex.text(lang)), 401)
 
-    def fertig(self, ticket, konto):
-        if not self.server.api.darf(ticket):
-            raise Fehler("Dieses Konto darf das System nicht ändern und neu starten.")
-        self.server.sitzungen.erfolg(self.adresse)
-        log(f"Angemeldet: {konto} von {self.adresse}")
-        self.weiter(self.cookie(self.server.sitzungen.neu(stufe="ok", name=konto)))
+    def signed_in(self, ticket, account):
+        if not self.server.api.allowed(ticket):
+            raise Problem("This account may not modify and restart the system.",
+                          "Dieses Konto darf das System nicht ändern und neu starten.")
+        self.server.sessions.success(self.address)
+        log(f"Signed in: {account} from {self.address}")
+        self.home(self.cookie(self.server.sessions.new(stage="ok", name=account)))
 
 
 def main():
@@ -669,12 +790,12 @@ def main():
     p.add_argument("--port", type=int, default=8016)
     p.add_argument("--api", type=int, choices=(8006, 8007), required=True)
     a = p.parse_args()
-    ordner = os.environ["CREDENTIALS_DIRECTORY"]
+    folder = os.environ["CREDENTIALS_DIRECTORY"]
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(os.path.join(ordner, "zert"), os.path.join(ordner, "key"))
+    ctx.load_cert_chain(os.path.join(folder, "cert"), os.path.join(folder, "key"))
     server = Server(a.port, ctx, Api(a.api))
-    log(f"Weboberfläche läuft auf Port {a.port}")
+    log(f"Web interface running on port {a.port}")
     server.serve_forever()
 
 

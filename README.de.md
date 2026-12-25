@@ -6,6 +6,8 @@ Geplante Updates für **Proxmox VE** und **Proxmox Backup Server**, mit ein paar
 Weboberfläche eingestellt. Du wählst Wochentage, Uhrzeit und Rhythmus. Der Host installiert seine Updates und
 startet **nur neu, wenn es nötig ist** (meist nach einem neuen Kernel), und **nur, wenn es gerade gefahrlos geht**.
 
+Die Weboberfläche gibt es auf **Deutsch und Englisch**.
+
 > **Hinweis:** Das Tool ist in erster Linie für meinen eigenen Einsatz entstanden. Es installiert Updates und startet
 > Hosts unbeaufsichtigt neu. Die Nutzung geschieht auf eigene Verantwortung. Probiere es zuerst auf einem unkritischen Host.
 >
@@ -13,18 +15,18 @@ startet **nur neu, wenn es nötig ist** (meist nach einem neuen Kernel), und **n
 > steht in keiner Verbindung zur Proxmox Server Solutions GmbH. Proxmox ist deren eingetragene Marke.
 
 <p align="center">
-  <img src=".github/readme/overview.png" alt="Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart" width="80%"><br>
+  <img src=".github/readme/overview-de.png" alt="Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart" width="80%"><br>
   <sub>Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart</sub>
 </p>
 
 <table>
   <tr>
-    <td width="50%"><img src=".github/readme/containers.png" alt="Auf Wunsch: ausgewählte LXC-Container mit aktualisieren"><br><sub>Auf Wunsch: ausgewählte LXC-Container mit aktualisieren</sub></td>
-    <td width="50%"><img src=".github/readme/backup-server.png" alt="Dasselbe auf dem Backup Server, dunkel"><br><sub>Dasselbe auf dem Backup Server, dunkel</sub></td>
+    <td width="50%"><img src=".github/readme/containers-de.png" alt="Auf Wunsch: ausgewählte LXC-Container mit aktualisieren"><br><sub>Auf Wunsch: ausgewählte LXC-Container mit aktualisieren</sub></td>
+    <td width="50%"><img src=".github/readme/backup-server-de.png" alt="Dasselbe auf dem Backup Server, dunkel"><br><sub>Dasselbe auf dem Backup Server, dunkel</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src=".github/readme/check.png" alt="Prüfen, was einem Neustart gerade im Weg steht"><br><sub>Prüfen, was einem Neustart gerade im Weg steht</sub></td>
-    <td width="50%"><img src=".github/readme/login.png" alt="Anmeldung mit dem Proxmox-Konto"><br><sub>Anmeldung mit dem Proxmox-Konto</sub></td>
+    <td width="50%"><img src=".github/readme/check-de.png" alt="Prüfen, was einem Neustart gerade im Weg steht"><br><sub>Prüfen, was einem Neustart gerade im Weg steht</sub></td>
+    <td width="50%"><img src=".github/readme/login-de.png" alt="Anmeldung mit dem Proxmox-Konto"><br><sub>Anmeldung mit dem Proxmox-Konto</sub></td>
   </tr>
 </table>
 
@@ -42,7 +44,9 @@ einschaltest. Ist die Proxmox-Firewall aktiv, gib Port 8016 für dein Admin-Netz
 Im Cluster gehört das Tool auf **jeden** Knoten. Jeder Knoten hat seinen eigenen Zeitplan.
 
 Zum Aktualisieren des Tools denselben Befehl noch einmal ausführen. Die Einstellungen bleiben erhalten. Es
-aktualisiert sich nicht selbst.
+aktualisiert sich nicht selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einer neuen Version. Gibt es
+eine, steht das in der Weboberfläche und root bekommt **eine** Mail. Proxmox leitet Mails an root an die
+Benachrichtigungsziele weiter, die du eingerichtet hast. Abschalten geht in der Weboberfläche.
 
 ## Was bei einem Lauf passiert
 
@@ -86,6 +90,7 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   (`Sys.Modify` und `Sys.PowerMgmt` bei Proxmox VE, `Sys.PowerManagement` beim Backup Server).
 - Der Webserver läuft **ohne Root-Rechte**. Er kann über einen lokalen Socket nur eine feste Liste geprüfter Befehle
   an den Root-Teil schicken.
+- Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und für die Installation.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
 - **Port 8016 nie aus dem Internet erreichbar machen.**
 
@@ -93,9 +98,12 @@ Sicherheitslücken bitte wie in [SECURITY.md](SECURITY.md) beschrieben melden.
 
 ## Kommandozeile
 
+Der Zeitplan ist ein **systemd-Timer, kein Cronjob**. In `crontab -l` taucht er deshalb nicht auf.
+
 ```sh
+systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
-pve-auto-update.sh --pruefen      # Neustart-Bedingungen anzeigen, ändert nichts
+pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe
 ```
 
@@ -104,7 +112,7 @@ journalctl -u pve-auto-update     # Protokoll der Läufe
 In der Weboberfläche unter *Komplett entfernen* oder:
 
 ```sh
-pve-auto-update.sh --entfernen
+pve-auto-update.sh --uninstall
 ```
 
 Installierte Updates und Container-Snapshots bleiben.

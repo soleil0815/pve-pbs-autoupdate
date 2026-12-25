@@ -1,25 +1,32 @@
 #!/bin/sh
-# Installiert pve-auto-update auf Proxmox VE oder Proxmox Backup Server.
+# Installs pve-auto-update on Proxmox VE or Proxmox Backup Server.
 #
-# Aus einem Ordner mit allen drei Dateien:   sh install.sh
-# Direkt von GitHub:                         siehe README
+# From a folder with all three files:  sh install.sh
+# Straight from GitHub:                see README
 #
 # SPDX-License-Identifier: AGPL-3.0-only
 
 set -eu
 
-QUELLE=${QUELLE:-https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupdate/main}
+SOURCE=${SOURCE:-https://raw.githubusercontent.com/soleil0815/pve-pbs-autoupdate/main}
 
-ZIEL=/usr/local/bin/pve-auto-update.sh
-WEB_ORDNER=/usr/local/lib/pve-auto-update
+SELF=/usr/local/bin/pve-auto-update.sh
+WEB_DIR=/usr/local/lib/pve-auto-update
 
-fehler() { echo "Fehler: $*" >&2; exit 1; }
+# die ENGLISH GERMAN
+die() {
+    case ${LC_ALL:-${LANG:-}} in
+        de*) echo "Fehler: $2" >&2 ;;
+        *)   echo "Error: $1" >&2 ;;
+    esac
+    exit 1
+}
 
-[ "$(id -u)" -eq 0 ] || fehler "Bitte als root ausführen."
+[ "$(id -u)" -eq 0 ] || die "Please run as root." "Bitte als root ausführen."
 command -v pveversion >/dev/null 2>&1 || command -v proxmox-backup-manager >/dev/null 2>&1 ||
-    fehler "Weder Proxmox VE noch Backup Server gefunden."
+    die "Neither Proxmox VE nor Backup Server found." "Weder Proxmox VE noch Backup Server gefunden."
 
-laden() {
+download() {
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --proto '=https' -o "$2" "$1"
     else
@@ -30,20 +37,20 @@ laden() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-hier=$(dirname -- "$0")
-if [ -f "$hier/pve-auto-update.sh" ] && [ -f "$hier/web.py" ]; then
-    cp -- "$hier/pve-auto-update.sh" "$hier/web.py" "$tmp/"
+here=$(dirname -- "$0")
+if [ -f "$here/pve-auto-update.sh" ] && [ -f "$here/web.py" ]; then
+    cp -- "$here/pve-auto-update.sh" "$here/web.py" "$tmp/"
 else
-    for datei in pve-auto-update.sh web.py; do
-        laden "$QUELLE/$datei" "$tmp/$datei" ||
-            fehler "Download von $datei fehlgeschlagen."
+    for file in pve-auto-update.sh web.py; do
+        download "$SOURCE/$file" "$tmp/$file" ||
+            die "Download of $file failed." "Download von $file fehlgeschlagen."
     done
 fi
-sh -n "$tmp/pve-auto-update.sh" || fehler "pve-auto-update.sh ist beschädigt."
+sh -n "$tmp/pve-auto-update.sh" || die "pve-auto-update.sh is damaged." "pve-auto-update.sh ist beschädigt."
 
-command -v python3 >/dev/null 2>&1 || apt-get install -y python3 || fehler "python3 fehlt."
+command -v python3 >/dev/null 2>&1 || apt-get install -y python3 || die "python3 is missing." "python3 fehlt."
 
-install -d -m 755 "$WEB_ORDNER"
-install -m 644 "$tmp/web.py" "$WEB_ORDNER/web.py"
-install -m 755 "$tmp/pve-auto-update.sh" "$ZIEL"
-"$ZIEL" --installieren
+install -d -m 755 "$WEB_DIR"
+install -m 644 "$tmp/web.py" "$WEB_DIR/web.py"
+install -m 755 "$tmp/pve-auto-update.sh" "$SELF"
+"$SELF" --install
