@@ -11,7 +11,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 stub=/usr/local/sbin
 failed=0
 tmp=$(mktemp -d)
-trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query; rm -rf "$tmp"' EXIT
+trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query $stub/curl; rm -rf "$tmp"' EXIT
 
 fake() { printf '#!/bin/sh\n%s\n' "$2" >"$stub/$1"; chmod 755 "$stub/$1"; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2"; failed=1; fi; }
@@ -110,6 +110,68 @@ rm -f "$tmp/mail"; echo MAIL=never >>/etc/pve-auto-update.conf
 "$repo/pve-auto-update.sh" --run >/dev/null 2>&1
 check "no report if switched off" "$(subjects)" ""
 rm -f /etc/pve-auto-update.conf
+
+# The tool updates itself from the newest release. curl hands out files from a folder.
+current=$(sed -n 's/^VERSION=//p' "$repo/pve-auto-update.sh")
+rel=$tmp/release
+mkdir -p "$rel" /etc/pve/local
+: >/etc/pve/local/pve-ssl.pem; : >/etc/pve/local/pve-ssl.key
+cat >"$stub/curl" <<EOF
+#!/bin/sh
+while [ \$# -gt 1 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+echo "\$1" >>$tmp/urls
+case \$1 in
+    *api.github.com*) cp $rel/latest "\$out" ;;
+    */v9.9.9/*) cp "$rel/\${1##*/}" "\$out" ;;
+    *) exit 22 ;;
+esac
+EOF
+chmod 755 "$stub/curl"
+self=/usr/local/bin/pve-auto-update.sh
+installed() { sed -n 's/^VERSION=//p' "$self"; }
+release() {
+    echo '{"tag_name": "v9.9.9"}' >"$rel/latest"
+    cp "$repo/install.sh" "$repo/web.py" "$rel/"
+    sed 's/^VERSION=.*/VERSION=9.9.9/' "$repo/pve-auto-update.sh" >"$rel/pve-auto-update.sh"
+}
+sh "$repo/install.sh" >/dev/null 2>&1
+check "installed" "$(installed)" "$current"
+
+release
+python3 -m http.server 8016 --bind 127.0.0.1 --directory "$rel" >/dev/null 2>&1 &
+server=$!
+sleep 1
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "the newest release is installed" "$(installed)" 9.9.9
+if grep -v api.github.com "$tmp/urls" | grep -qv '/v9.9.9/'; then r=no; else r=yes; fi
+check "all files come from the tag" "$r" yes
+
+sh "$repo/install.sh" >/dev/null 2>&1
+release; echo 'VERSION=9.9.8' >"$rel/pve-auto-update.sh"
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "wrong version inside: nothing changes" "$(installed)" "$current"
+release; echo 'def x(:' >"$rel/web.py"
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "damaged file: nothing changes" "$(installed)" "$current"
+release; echo '{"tag_name": "v0.0.1"}' >"$rel/latest"
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "never back to an older version" "$(installed)" "$current"
+release; echo '{"tag_name": "v9.9.9;id"}' >"$rel/latest"; rm -f "$state/newest"
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "an invalid version number is ignored" "$(installed)" "$current"
+
+kill "$server"; wait "$server" 2>/dev/null
+release
+SETTLE=0 "$self" --self-update >/dev/null 2>&1
+check "web interface does not start: old version is back" "$(installed)" "$current"
+if cmp -s "$repo/web.py" /usr/local/lib/pve-auto-update/web.py; then r=yes; else r=no; fi
+check "old web interface is back" "$r" yes
+check "the failure is remembered" "$(sed -n 1p "$state/self-update")" "Version 9.9.9 does not start, $current is back in place"
+sh "$repo/install.sh" >/dev/null 2>&1
+if [ -e "$state/self-update" ]; then r=yes; else r=no; fi
+check "a new installation clears the failure" "$r" no
+"$self" --uninstall >/dev/null 2>&1
+rm -rf /etc/pve "$stub/curl"
 
 # The request interface only accepts valid commands
 for q in 'status' 'en set Sun;id 03:00 weekly yes' 'en set Sun 3:00 weekly yes' 'en set Sun 03:00 * yes' \

@@ -10,6 +10,7 @@
 #   pve-auto-update.sh --after-restart  clean up after the restart (service)
 #   pve-auto-update.sh --news           look for a new version, tell root once (timer)
 #   pve-auto-update.sh --test-mail      send a test mail to root
+#   pve-auto-update.sh --self-update    install the newest version of this tool
 #   pve-auto-update.sh --install        create the services and the web interface
 #   pve-auto-update.sh --uninstall      remove everything
 #   pve-auto-update.sh --request        one command from the web interface (socket)
@@ -23,7 +24,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.3.1
+VERSION=0.4.0
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -38,6 +39,9 @@ WAIT_MIN=60
 
 # Seconds between the end of the boot and the report, so that guests can come up
 MAIL_DELAY=${MAIL_DELAY:-60}
+
+# Seconds to wait before asking whether the new web interface is running
+SETTLE=${SETTLE:-10}
 
 NODE=$(uname -n | cut -d. -f1)
 STATE_DIR=/var/lib/pve-auto-update
@@ -648,6 +652,7 @@ install_all() {
         m "Installation failed." "Installation fehlgeschlagen." >&2
         return 1
     fi
+    rm -f "$STATE_DIR/self-update"
     m "Done. Web interface: https://$(uname -n):$WEB_PORT" "Fertig. Weboberfläche: https://$(uname -n):$WEB_PORT"
 }
 
@@ -691,22 +696,86 @@ new_version() {
         printf '%s\n' "$known"
 }
 
-# Only reads the version number. Nothing is installed and nothing is sent.
+# fetch URL FILE
+fetch() {
+    if has curl; then
+        curl -fsS --proto '=https' --max-time 60 --max-filesize 2000000 -o "$2" "$1" 2>/dev/null
+    else
+        wget -q --https-only --timeout=60 --tries=1 -O "$2" "$1" 2>/dev/null
+    fi
+}
+
+# Asks GitHub for the newest release. Only reads the version number.
+# A release only exists after the tests on GitHub have passed.
+look_for_version() {
+    answer=$(mktemp) || return 1
+    fetch "https://api.github.com/repos/$REPO/releases/latest" "$answer"
+    newest=$(grep -o '"tag_name": *"v[0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}"' "$answer" |
+        head -n 1 | sed 's/.*"v\(.*\)"/\1/')
+    rm -f "$answer"
+    [ -n "$newest" ] && mkdir -p "$STATE_DIR" && printf '%s\n' "$newest" >"$STATE_DIR/newest"
+}
+
+# Installs the newest release. Started with the button in the web interface or by
+# hand, never by itself. Everything comes from the tag of that version.
+self_update() {
+    rm -f "$STATE_DIR/self-update"
+    look_for_version || { self_update_failed "GitHub cannot be reached" "GitHub ist nicht erreichbar"; return 1; }
+    target=$(new_version) || {
+        m "Version $VERSION is the newest one." "Version $VERSION ist die neueste."
+        return 0
+    }
+    work=$(mktemp -d) || return 1
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/new" "$work/old"
+    for file in install.sh pve-auto-update.sh web.py; do
+        fetch "https://raw.githubusercontent.com/$REPO/v$target/$file" "$work/new/$file" || {
+            self_update_failed "Download of $file failed" "Download von $file fehlgeschlagen"
+            return 1
+        }
+    done
+    if ! grep -Fqx "VERSION=$target" "$work/new/pve-auto-update.sh" ||
+        ! sh -n "$work/new/install.sh" || ! sh -n "$work/new/pve-auto-update.sh" ||
+        ! python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$work/new/web.py"; then
+        self_update_failed "The downloaded files are damaged" "Die geladenen Dateien sind beschädigt"
+        return 1
+    fi
+    cp "$SELF" "$work/old/pve-auto-update.sh" && cp "$WEB" "$work/old/web.py" || return 1
+
+    log "[INFO]" "Updating the tool from $VERSION to $target." "Aktualisiere das Tool von $VERSION auf $target."
+    if sh "$work/new/install.sh"; then
+        # The service restarts itself after a crash, so ask the port and not systemd.
+        # Three times, because a busy host may need longer.
+        for _ in 1 2 3; do
+            sleep "$SETTLE"
+            if python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)' \
+                "$WEB_PORT" 2>/dev/null; then
+                log "[INFO]" "Version $target is running." "Version $target läuft."
+                return 0
+            fi
+        done
+    fi
+    install -m 644 "$work/old/web.py" "$WEB"
+    install -m 755 "$work/old/pve-auto-update.sh" "$SELF"
+    "$SELF" --install
+    self_update_failed "Version $target does not start, $VERSION is back in place" \
+        "Version $target startet nicht, $VERSION ist wieder drauf"
+    return 1
+}
+
+self_update_failed() {
+    log "[ERROR]" "$1." "$2."
+    mkdir -p "$STATE_DIR" && printf '%s\n' "$1" "$2" >"$STATE_DIR/self-update"
+}
+
+# Once a day: looks for a new version and tells root once
 news() {
     conf_load
     [ "$NEWS" = yes ] || return 0
-    url=https://raw.githubusercontent.com/$REPO/main/pve-auto-update.sh
-    if has curl; then
-        source=$(curl -fsS --proto '=https' --max-time 60 --max-filesize 1000000 "$url" 2>/dev/null)
-    else
-        source=$(wget -q --https-only --timeout=60 --tries=1 -O - "$url" 2>/dev/null)
-    fi
-    newest=$(printf '%s\n' "$source" | sed -n 's/^VERSION=\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\)$/\1/p' | head -n 1)
-    if [ -z "$newest" ]; then
+    if ! look_for_version; then
         log "[INFO]" "Could not look for a new version." "Suche nach einer neuen Version nicht möglich."
         return 0
     fi
-    mkdir -p "$STATE_DIR" && printf '%s\n' "$newest" >"$STATE_DIR/newest" || return 1
     newest=$(new_version) || return 0
     log "[INFO]" "Version $newest is available." "Version $newest ist verfügbar."
     [ "$(cat "$STATE_DIR/told" 2>/dev/null)" = "$newest" ] && return 0
@@ -717,14 +786,16 @@ Installed: $VERSION
 New:       $newest
 Changes:   https://github.com/$REPO/blob/main/CHANGELOG.md
 
-To update, run as root on $NODE. Your settings are kept:" \
+To update, open https://$(uname -n):$WEB_PORT and use the button there, or run
+as root on $NODE. Your settings are kept:" \
 "Für $NODE gibt es eine neue Version von Proxmox Auto-Update.
 
 Installiert: $VERSION
 Neu:         $newest
 Änderungen:  https://github.com/$REPO/blob/main/CHANGELOG.md
 
-Zum Aktualisieren als root auf $NODE ausführen. Die Einstellungen bleiben:")
+Zum Aktualisieren https://$(uname -n):$WEB_PORT öffnen und dort den Knopf
+benutzen, oder als root auf $NODE ausführen. Die Einstellungen bleiben:")
 
 sh -c \"\$(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)\"" &&
         printf '%s\n' "$newest" >"$STATE_DIR/told"
@@ -1109,7 +1180,8 @@ show_status() {
     printf '%s=%s\n' VERSION "$VERSION" NODE "$NODE" TYPE "$(host_type)" ACTIVE "$active" NEXT "$next" \
         DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
-        NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)"
+        NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)" \
+        SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
     crontab_old | sed 's/^/OLDCRON=/'
     if has pct; then
         printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
@@ -1167,6 +1239,15 @@ request() {
             else fail "Update not started" "Update nicht gestartet"; fi ;;
         oldcron)
             if crontab_disable >&2; then echo OK; else fail "crontab not changed" "crontab nicht geändert"; fi ;;
+        checkversion)
+            if ! look_for_version; then fail "GitHub cannot be reached" "GitHub ist nicht erreichbar"
+            else echo OK; new_version; fi ;;
+        selfupdate)
+            # As a unit of its own, because the web interface is restarted. The fixed name
+            # keeps a second one from starting.
+            if update_running; then fail "An update is running" "Es läuft gerade ein Update"
+            elif systemd-run --quiet --collect --unit=pve-auto-update-self "$SELF" --self-update >&2; then echo OK
+            else fail "Update not started" "Update nicht gestartet"; fi ;;
         uninstall)
             # As a unit of its own, because the web interface is stopped as well
             if update_running; then fail "An update is running" "Es läuft gerade ein Update"
@@ -1371,7 +1452,7 @@ fi
 
 # The German options are those of version 0.1.0
 case $mode in
-    --menu|--run|--check|--after-restart|--news|--test-mail|--install|--uninstall|--request) ;;
+    --menu|--run|--check|--after-restart|--news|--test-mail|--self-update|--install|--uninstall|--request) ;;
     --lauf)          mode=--run ;;
     --pruefen)       mode=--check ;;
     --nach-neustart) mode=--after-restart ;;
@@ -1388,6 +1469,7 @@ case $mode in
     --after-restart) after_restart; exit ;;
     --news)          news; exit ;;
     --test-mail)     test_mail; exit ;;
+    --self-update)   self_update; exit ;;
     --install)       install_all; exit ;;
     --request)       request; exit ;;
     --uninstall)     uninstall || { echo "$(reason)." >&2; exit 1; }

@@ -43,10 +43,14 @@ schedule on. If the Proxmox firewall is active, allow port 8016 from your admin 
 
 In a cluster, install it on **every** node. Each node has its own schedule.
 
-To update the tool, run the same command again. Your settings are kept. It does not update itself, but it tells you:
-once a day it looks on GitHub for a new version. If there is one, the web interface shows it and root gets **one** mail.
-Proxmox passes mails to root on to the notification targets you have set up. You can switch this off in the web
-interface.
+### Updating the tool
+
+It never updates itself, but it tells you: once a day it looks on GitHub for a new release. If there is one, root gets
+**one** mail, and the web interface shows a button to update to it. You can also look for a new version right away. Your
+settings are kept, and if the new web interface does not start, the old version is put back. Running the installation
+command again works as well. In a cluster, update every node.
+
+The daily check can be switched off in the web interface.
 
 ## What happens in a run
 
@@ -118,7 +122,8 @@ Off by default. You choose the containers one by one.
   containers also needs `VM.Audit`, `VM.Console` and `VM.Snapshot` on `/vms`.
 - The web server runs **without root rights**. It can only send a fixed list of validated commands to the root part
   through a local socket.
-- The only outside contact is GitHub, to read the newest version number (can be switched off) and to install the tool.
+- The only outside contact is GitHub, to read the newest version number (can be switched off) and to install
+  or update the tool. An update has to be started by a signed-in administrator, and only the newest release can be installed.
 - It uses the certificate of the Proxmox web interface and has no dependencies besides Python from Debian.
 - **Never expose port 8016 to the internet.**
 
@@ -131,6 +136,7 @@ The schedule is a **systemd timer, not a cron job**, so `crontab -l` does not sh
 ```sh
 systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
+pve-auto-update.sh --self-update  # update this tool to the newest release
 pve-auto-update.sh --test-mail    # send a test mail to root
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
