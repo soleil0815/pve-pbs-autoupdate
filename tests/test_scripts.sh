@@ -11,7 +11,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 stub=/usr/local/sbin
 failed=0
 tmp=$(mktemp -d)
-trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown; rm -rf "$tmp"' EXIT
+trap 'rm -f $stub/pveversion $stub/systemctl $stub/apt-get $stub/shutdown $stub/sendmail $stub/dpkg-query; rm -rf "$tmp"' EXIT
 
 fake() { printf '#!/bin/sh\n%s\n' "$2" >"$stub/$1"; chmod 755 "$stub/$1"; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2"; failed=1; fi; }
@@ -21,6 +21,9 @@ fake pveversion :
 fake systemctl 'echo inactive'
 fake apt-get 'exit 0'
 fake shutdown 'exit 0'    # the test machine itself may ask for a restart
+
+fake sendmail "cat >>$tmp/mail"
+subjects() { sed -n 's/^Subject: =?UTF-8?B?\(.*\)?=$/\1/p' "$tmp/mail" 2>/dev/null | while read -r x; do echo "$x" | base64 -d; echo; done; }
 
 # Files planted in the current folder must not be installed
 mkdir "$tmp/planted"
@@ -64,9 +67,44 @@ sleep 1
 check "a task of root counts" "$r" blocked
 wait
 
+# The report about a run. A changed package and a pretended new kernel.
+state=/var/lib/pve-auto-update
+node=$(uname -n | cut -d. -f1)
+echo LANGUAGE=en >/etc/pve-auto-update.conf
+fake dpkg-query "cat $tmp/packages"
+fake apt-get "[ \$1 = dist-upgrade ] && echo 'installed foo 2' >$tmp/packages; exit 0"
+rm -f /run/reboot-required /run/reboot-required.pkgs
+echo "installed foo 1" >"$tmp/packages"; rm -f "$tmp/mail"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "report without a restart" "$(subjects)" "$node: packages updated: 1"
+sed '1,/^$/d' "$tmp/mail" | base64 -d | grep -q '    foo 1 -> 2' && r=yes || r=no
+check "the report lists the package" "$r" yes
+
+: >/run/reboot-required
+echo "installed foo 1" >"$tmp/packages"; rm -f "$tmp/mail"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "no report before the restart" "$(subjects)" ""
+"$repo/pve-auto-update.sh" --after-restart
+check "no report without a real restart" "$(subjects)" ""
+echo other >"$state/report.restart"
+"$repo/pve-auto-update.sh" --after-restart
+check "report after the restart" "$(subjects)" "$node: packages updated: 1, restarted"
+"$repo/pve-auto-update.sh" --after-restart
+check "only one report" "$(subjects | wc -l)" 1
+rm -f /run/reboot-required
+
+fake apt-get 'exit 100'
+rm -f "$tmp/mail"; echo MAIL=problems >>/etc/pve-auto-update.conf
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "report about a failed update" "$(subjects)" "$node: please check - Update failed, see the log"
+rm -f "$tmp/mail"; echo MAIL=never >>/etc/pve-auto-update.conf
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "no report if switched off" "$(subjects)" ""
+rm -f /etc/pve-auto-update.conf
+
 # The request interface only accepts valid commands
 for q in 'status' 'en set Sun;id 03:00 weekly yes' 'en set Sun 3:00 weekly yes' 'en set Sun 03:00 * yes' \
-    'en containers yes 1/../x no' 'en containers yes 999 no' 'en news $(id)' 'en run' ''; do
+    'en containers yes 1/../x no' 'en containers yes 999 no' 'en notify always' 'en notify $(id) yes' 'en run' ''; do
     r=$(printf '%s\n' "$q" | "$repo/pve-auto-update.sh" --request | cut -d' ' -f1)
     check "refused: $q" "$r" ERROR
 done

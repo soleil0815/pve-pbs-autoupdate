@@ -9,6 +9,7 @@
 #   pve-auto-update.sh --check          show the restart checks, changes nothing
 #   pve-auto-update.sh --after-restart  clean up after the restart (service)
 #   pve-auto-update.sh --news           look for a new version, tell root once (timer)
+#   pve-auto-update.sh --test-mail      send a test mail to root
 #   pve-auto-update.sh --install        create the services and the web interface
 #   pve-auto-update.sh --uninstall      remove everything
 #   pve-auto-update.sh --request        one command from the web interface (socket)
@@ -22,7 +23,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.2.1
+VERSION=0.3.0
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -39,6 +40,10 @@ NODE=$(uname -n | cut -d. -f1)
 STATE_DIR=/var/lib/pve-auto-update
 NOOUT_MARK=$STATE_DIR/noout-set
 LOCK=/etc/pve/priv/pve-auto-update.lock    # applies to the whole cluster
+
+REPORT=$STATE_DIR/report
+BOOT_ID=/proc/sys/kernel/random/boot_id
+CT_RESULT_EN='' CT_RESULT_DE=''
 
 SELF=/usr/local/bin/pve-auto-update.sh
 CONF=/etc/pve-auto-update.conf
@@ -72,6 +77,7 @@ conf_load() {
     RHYTHM=$(conf_get RHYTHM RHYTHMUS weekly)
     RESTART=$(conf_get RESTART NEUSTART yes)
     NEWS=$(conf_get NEWS NEWS yes)
+    MAIL=$(conf_get MAIL MAIL always)
     CT=$(conf_get CT CT no)
     CT_LIST=$(conf_get CT_LIST CT_LISTE '')
     CT_NO_SNAP=$(conf_get CT_NO_SNAP CT_OHNE_SNAP no)
@@ -79,7 +85,7 @@ conf_load() {
 
 conf_save() {
     printf '%s=%s\n' LANGUAGE "$L" DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
-        NEWS "$NEWS" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
+        NEWS "$NEWS" MAIL "$MAIL" CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP" >"$CONF.new" &&
         mv "$CONF.new" "$CONF"
 }
 
@@ -283,6 +289,35 @@ check() {
 }
 
 after_restart() {
+    clean_up
+    rc=$?
+    # The report of the run that restarted this host. Only if it really was a restart.
+    [ -f "$REPORT.restart" ] || return "$rc"
+    [ "$(cat "$REPORT.restart")" = "$(cat "$BOOT_ID")" ] && return "$rc"
+    rm -f "$REPORT.restart"
+    conf_load
+    # Keep the part about the containers
+    CT_RESULT_EN=$(sed -n '2s/^Successful, restarting//p' "$STATE_DIR/last-run")
+    CT_RESULT_DE=$(sed -n '3s/^Erfolgreich, Neustart eingeleitet//p' "$STATE_DIR/last-run")
+    since=$(uptime -s)
+    kernel=$(uname -r)
+    {
+        printf '\n'
+        m "Back since $since with kernel $kernel" "Wieder da seit $since mit Kernel $kernel"
+    } >>"$REPORT"
+    if [ "$rc" -eq 0 ]; then
+        result "Successful, restarted" "Erfolgreich, neu gestartet"
+        report_send
+    else
+        result "Restarted, but cleaning up failed" "Neu gestartet, aber Aufräumen gescheitert"
+        report_problem
+        report_send
+    fi
+    return "$rc"
+}
+
+# Lets go of the lock and Ceph noout once the cluster is complete again
+clean_up() {
     [ -f "$NOOUT_MARK" ] || is_cluster || return 0
     i=0
     while [ "$i" -lt "$WAIT_MIN" ]; do
@@ -686,8 +721,127 @@ tell_root() {
     {
         printf 'To: root\nSubject: =?UTF-8?B?%s?=\n' "$(printf '%s' "$1" | base64 -w 0)"
         printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n'
-        printf 'Content-Transfer-Encoding: 8bit\n\n%s\n' "$2"
+        printf 'Content-Transfer-Encoding: base64\n\n'
+        printf '%s\n' "$2" | base64
     } | sendmail -i root
+}
+
+test_mail() {
+    tell_root "$(m "$NODE: test mail" "$NODE: Testmail")" "$(m \
+"This is a test mail from Proxmox Auto-Update on $NODE.
+
+If you can read it, reports about the runs and hints about new versions
+will arrive as well." \
+"Das ist eine Testmail von Proxmox Auto-Update auf $NODE.
+
+Wenn du sie liest, kommen auch die Berichte über die Läufe und die
+Hinweise auf neue Versionen an.")"
+}
+
+# --- Report about a run --------------------------------------------------------
+# $REPORT collects what was done. $REPORT.head holds start, number of packages and
+# whether there was a problem. Both survive the restart, the mail is sent afterwards.
+
+report_begin() {
+    CT_RESULT_EN='' CT_RESULT_DE=''
+    mkdir -p "$STATE_DIR" && : >"$REPORT" && printf '%s 0 ok\n' "$(date +%s)" >"$REPORT.head"
+    rm -f "$REPORT.restart"
+}
+
+# note ENGLISH GERMAN - one line in the report
+note() { m "$1" "$2" >>"$REPORT"; }
+
+report_problem() {
+    read -r started packages _ <"$REPORT.head" &&
+        printf '%s %s problem\n' "$started" "$packages" >"$REPORT.head"
+}
+
+# Installed packages, one per line: "name version"
+host_packages() {
+    dpkg-query -W -f '${db:Status-Status} ${binary:Package} ${Version}\n' 2>/dev/null |
+        sed -n 's/^installed //p'
+}
+
+# note_changes BEFORE AFTER - sets CHANGED to the number of updated and new packages
+note_changes() {
+    changes=$(awk '
+        FILENAME == ARGV[1] { old[$1] = $2; next }
+        { new[$1] = $2 }
+        END {
+            for (p in new) {
+                if (!(p in old)) print "N " p " " new[p]
+                else if (old[p] != new[p]) print "U " p " " old[p] " -> " new[p]
+            }
+            for (p in old) if (!(p in new)) print "R " p " " old[p]
+        }' "$1" "$2" | sort)
+    CHANGED=$(printf '%s\n' "$changes" | grep -c '^[UN]')
+    if [ -z "$changes" ]; then
+        note "  No packages changed" "  Keine Pakete geändert"
+        return 0
+    fi
+    for kind in U N R; do
+        count=$(printf '%s\n' "$changes" | grep -c "^$kind")
+        [ "$count" -gt 0 ] || continue
+        case $kind in
+            U) note "  Updated ($count):" "  Aktualisiert ($count):" ;;
+            N) note "  New ($count):" "  Neu ($count):" ;;
+            R) note "  Removed ($count):" "  Entfernt ($count):" ;;
+        esac
+        printf '%s\n' "$changes" | sed -n "s/^$kind /    /p" | head -n 200 >>"$REPORT"
+        [ "$count" -le 200 ] || note "    … and $((count - 200)) more" "    … und $((count - 200)) weitere"
+    done
+}
+
+# Sends the report, if the settings ask for it
+report_send() {
+    read -r started packages state <"$REPORT.head" || return 1
+    case $MAIL,$state in
+        never,*|problems,ok) return 0 ;;
+    esac
+    last=$(sed -n "$(m 2 3)p" "$STATE_DIR/last-run")
+    if [ "$state" = problem ]; then
+        subject=$(m "$NODE: please check - $last" "$NODE: bitte prüfen - $last")
+    elif [ "$packages" -eq 0 ]; then
+        subject=$(m "$NODE: nothing to update on the host" "$NODE: Host war schon aktuell")
+    else
+        subject=$(m "$NODE: packages updated: $packages" "$NODE: Pakete aktualisiert: $packages")
+    fi
+    case $state,$last in
+        ok,*restarted*) subject="$subject, restarted" ;;
+        ok,*"neu gestartet"*) subject="$subject, neu gestartet" ;;
+    esac
+    begin=$(date -d "@$started" '+%Y-%m-%d %H:%M')
+    minutes=$((($(date +%s) - started + 59) / 60))
+    # Names and versions from containers are not trusted: no control characters
+    body=$(tr -d '\000-\010\013-\037\177' <"$REPORT")
+    tail_lines=
+    if [ "$state" = problem ] && [ -n "${INVOCATION_ID:-}" ]; then
+        tail_lines=$(journalctl "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -n 40 -o cat --no-pager 2>/dev/null |
+            tr -d '\000-\010\013-\037\177')
+        tail_lines=$(printf '\n%s\n%s' "$(m "Last lines of the log:" "Letzte Zeilen des Protokolls:")" "$tail_lines")
+        tail_lines="$tail_lines
+"
+    fi
+    if ! tell_root "$subject" "$(m \
+"Result:   $last
+Host:     $NODE
+Started:  $begin, took $minutes min" \
+"Ergebnis: $last
+Host:     $NODE
+Beginn:   $begin, Dauer $minutes min")
+
+$body
+$tail_lines
+$(m "Full log:" "Ganzes Protokoll:") journalctl -u pve-auto-update
+$(m "Settings:" "Einstellungen:") https://$(uname -n):$WEB_PORT"; then
+        log "[WARN]" "The report could not be sent." "Der Bericht konnte nicht verschickt werden."
+    fi
+}
+
+# Remembers the result for the web interface: time, English, German
+result() {
+    mkdir -p "$STATE_DIR" &&
+        printf '%s\n' "$(date +%s)" "$1$CT_RESULT_EN" "$2$CT_RESULT_DE" >"$STATE_DIR/last-run"
 }
 
 # --- Old cron entries that start an upgrade as well ----------------------------
@@ -799,6 +953,21 @@ else
     exit 90
 fi'
 
+# Lists the installed packages of a container as "name version"
+# shellcheck disable=SC2016
+CT_PACKAGES='
+if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f "\${db:Status-Status} \${binary:Package} \${Version}\n" | sed -n "s/^installed //p"
+elif command -v apk >/dev/null 2>&1; then
+    apk info -v 2>/dev/null | sed "s/-\([0-9][^-]*-r[0-9]*\)\$/ \1/"
+elif command -v rpm >/dev/null 2>&1; then
+    rpm -qa --qf "%{NAME} %{VERSION}-%{RELEASE}\n"
+elif command -v pacman >/dev/null 2>&1; then
+    pacman -Q
+fi'
+
+ct_packages() { timeout 120 pct exec "$1" -- sh -c "$CT_PACKAGES" </dev/null 2>/dev/null | head -c 2000000; }
+
 # Take a new snapshot, then delete the older ones of this tool
 ct_snapshot() {
     new=autoupdate_$(date +%Y%m%d_%H%M%S)
@@ -814,11 +983,13 @@ ct_snapshot() {
 # Returns 0 = updated, 1 = error, 2 = skipped
 ct_update() {
     if [ "$(pct status "$1" 2>/dev/null)" != "status: running" ]; then
+        because "not running here" "läuft hier nicht"
         log "[INFO]" "Container $1 is not running here, skipped." "Container $1 läuft hier nicht, übersprungen."
         return 2
     fi
     ct_lock=$(ct_value "$1" lock)
     if [ -n "$ct_lock" ]; then
+        because "locked ($ct_lock)" "gesperrt ($ct_lock)"
         log "[WARN]" "Container $1 is locked ($ct_lock), skipped." "Container $1 ist gesperrt ($ct_lock), übersprungen."
         return 2
     fi
@@ -826,6 +997,7 @@ ct_update() {
     log "---" "Container $1 ($name)" "Container $1 ($name)"
     if ! ct_snapshot "$1"; then
         if [ "$CT_NO_SNAP" != yes ]; then
+            because "snapshot not possible" "kein Snapshot möglich"
             log "[WARN]" "Container $1: snapshot not possible, skipped." \
                 "Container $1: kein Snapshot möglich, übersprungen."
             return 2
@@ -833,18 +1005,23 @@ ct_update() {
         log "[WARN]" "Container $1: snapshot not possible, updating anyway." \
             "Container $1: kein Snapshot möglich, Update läuft trotzdem."
     fi
+    ct_packages "$1" >"$tmp/ct-before"
     timeout 1800 pct exec "$1" -- sh -c "$CT_COMMAND" </dev/null
     rc=$?
+    ct_packages "$1" >"$tmp/ct-after"
     case $rc in
         0)  ;;
-        90) log "[WARN]" "Container $1: no known package manager, skipped." \
+        90) because "no known package manager" "keine bekannte Paketverwaltung"
+            log "[WARN]" "Container $1: no known package manager, skipped." \
                 "Container $1: keine bekannte Paketverwaltung, übersprungen."
             return 2 ;;
-        *)  log "[ERROR]" "Container $1: update failed (code $rc)." \
+        *)  because "update failed (code $rc)" "Update fehlgeschlagen (Code $rc)"
+            log "[ERROR]" "Container $1: update failed (code $rc)." \
                 "Container $1: Update fehlgeschlagen (Code $rc)."
             return 1 ;;
     esac
     if [ "$(pct status "$1" 2>/dev/null)" != "status: running" ]; then
+        because "no longer runs after the update" "läuft nach dem Update nicht mehr"
         log "[ERROR]" "Container $1 no longer runs after the update." "Container $1 läuft nach dem Update nicht mehr."
         return 1
     fi
@@ -857,11 +1034,19 @@ ct_update_all() {
     good=0 skipped=0 bad=
     for id in $(printf '%s' "$CT_LIST" | tr , ' '); do
         ct_update "$id"
-        case $? in
-            0) good=$((good + 1)) ;;
-            2) skipped=$((skipped + 1)) ;;
-            *) bad="$bad $id" ;;
+        rc=$?
+        name=$(ct_value "$id" hostname)
+        case $rc in
+            0)  good=$((good + 1))
+                note "Container $id ($name)" "Container $id ($name)"
+                note_changes "$tmp/ct-before" "$tmp/ct-after" ;;
+            2)  skipped=$((skipped + 1))
+                note "Container $id ($name): skipped, $REASON_EN" "Container $id ($name): übersprungen, $REASON_DE" ;;
+            *)  bad="$bad $id"
+                report_problem
+                note "Container $id ($name): ERROR, $REASON_EN" "Container $id ($name): FEHLER, $REASON_DE" ;;
         esac
+        printf '\n' >>"$REPORT"
     done
     CT_RESULT_EN=". Containers: $good updated, $skipped skipped${bad:+, error in$bad}"
     CT_RESULT_DE=". Container: $good aktualisiert, $skipped übersprungen${bad:+, Fehler bei$bad}"
@@ -909,7 +1094,7 @@ show_status() {
     printf '%s=%s\n' VERSION "$VERSION" NODE "$NODE" TYPE "$(host_type)" ACTIVE "$active" NEXT "$next" \
         DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
-        NEWS "$NEWS" NEWVERSION "$(new_version)"
+        NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)"
     crontab_old | sed 's/^/OLDCRON=/'
     if has pct; then
         printf '%s=%s\n' CT "$CT" CT_LIST "$CT_LIST" CT_NO_SNAP "$CT_NO_SNAP"
@@ -948,11 +1133,16 @@ request() {
             conf_load
             CT=$2 CT_LIST=${3#-} CT_NO_SNAP=$4
             if conf_save >&2; then echo OK; else fail "Selection not saved" "Auswahl nicht gespeichert"; fi ;;
-        news)
-            case $#,${2:-} in 2,yes|2,no) ;; *) invalid; return 0 ;; esac
+        notify)
+            case $#,${2:-},${3:-} in
+                3,always,yes|3,always,no|3,problems,yes|3,problems,no|3,never,yes|3,never,no) ;;
+                *) invalid; return 0 ;;
+            esac
             conf_load
-            NEWS=$2
+            MAIL=$2 NEWS=$3
             if conf_save >&2; then echo OK; else fail "Setting not saved" "Einstellung nicht gespeichert"; fi ;;
+        testmail)
+            if test_mail >&2; then echo OK; else fail "Mail not sent" "Mail nicht verschickt"; fi ;;
         off)
             if schedule_off >&2; then echo OK
             else fail "Schedule not switched off" "Zeitplan nicht abgeschaltet"; fi ;;
@@ -1166,7 +1356,7 @@ fi
 
 # The German options are those of version 0.1.0
 case $mode in
-    --menu|--run|--check|--after-restart|--news|--install|--uninstall|--request) ;;
+    --menu|--run|--check|--after-restart|--news|--test-mail|--install|--uninstall|--request) ;;
     --lauf)          mode=--run ;;
     --pruefen)       mode=--check ;;
     --nach-neustart) mode=--after-restart ;;
@@ -1182,6 +1372,7 @@ case $mode in
     --check)         check; exit ;;
     --after-restart) after_restart; exit ;;
     --news)          news; exit ;;
+    --test-mail)     test_mail; exit ;;
     --install)       install_all; exit ;;
     --request)       request; exit ;;
     --uninstall)     uninstall || { echo "$(reason)." >&2; exit 1; }
@@ -1198,33 +1389,54 @@ umask "$old_umask"
 chmod 600 /run/pve-auto-update.lock
 flock -n 9 || { log "[ERROR]" "Already running." "Läuft bereits."; exit 1; }
 
-# Remembers the result for the web interface: time, English, German
-result() {
-    mkdir -p "$STATE_DIR" &&
-        printf '%s\n' "$(date +%s)" "$1$CT_RESULT_EN" "$2$CT_RESULT_DE" >"$STATE_DIR/last-run"
-}
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
 
 conf_load
-CT_RESULT_EN='' CT_RESULT_DE=''
+report_begin
 # Containers first: if the host restarts afterwards, they run with their new
 # libraries right away. Without a complete cluster nothing happens at all.
 if cluster_ok; then ct_update_all 9>&-; fi
-if ! update_host 9>&-; then
+
+host_packages >"$tmp/before"
+update_host 9>&-
+rc=$?
+host_packages >"$tmp/after"
+note "Host $NODE" "Host $NODE"
+note_changes "$tmp/before" "$tmp/after"
+read -r started _ state <"$REPORT.head"
+printf '%s %s %s\n' "$started" "$CHANGED" "$state" >"$REPORT.head"
+
+if [ "$rc" -ne 0 ]; then
     result "Update failed, see the log" "Fehler beim Update, siehe Protokoll"
+    report_problem
+    report_send 9>&-
     exit 1
 fi
 if ! restart_needed; then
     log "[INFO]" "No restart needed." "Kein Neustart nötig."
     result "Successful, no restart needed" "Erfolgreich, kein Neustart nötig"
+    report_send 9>&-
 elif [ "$RESTART" = no ]; then
     log "[WARN]" "Restart needed, but the automatic restart is switched off." \
         "Neustart nötig, automatischer Neustart ist aber abgeschaltet."
     result "Successful, restart still pending" "Erfolgreich, Neustart steht noch aus"
+    report_problem
+    report_send 9>&-
 else
     result "Successful, restarting" "Erfolgreich, Neustart eingeleitet"
+    # From now on the report is sent after the restart
+    cat "$BOOT_ID" >"$REPORT.restart"
     restart_host 9>&-
     rc=$?
-    [ "$rc" -eq 75 ] && result "Successful, restart postponed: $REASON_EN" "Erfolgreich, Neustart verschoben: $REASON_DE"
-    [ "$rc" -eq 1 ] && result "Restart failed, see the log" "Neustart fehlgeschlagen, siehe Protokoll"
+    [ "$rc" -eq 0 ] && exit 0
+    rm -f "$REPORT.restart"
+    if [ "$rc" -eq 75 ]; then
+        result "Successful, restart postponed: $REASON_EN" "Erfolgreich, Neustart verschoben: $REASON_DE"
+    else
+        result "Restart failed, see the log" "Neustart fehlgeschlagen, siehe Protokoll"
+    fi
+    report_problem
+    report_send 9>&-
     exit "$rc"
 fi

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 – 2026-12-25
+
+- **Report about every run** as a mail to root: result, updated, new and removed packages of the host and of each
+  container, skipped containers and errors with the last lines of the log. If the host restarts, the report is sent once
+  it is back, with the running kernel. Proxmox passes the mail on to its notification targets.
+- To choose in the web interface: after every run, only if there is something to do, or never.
+- Button for a test mail, also `pve-auto-update.sh --test-mail`.
+
 ## 0.2.1 – 2026-12-25
 
 Changes from a first security review by Claude, the AI that also wrote the code. It is not an independent audit.

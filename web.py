@@ -48,6 +48,9 @@ DAYS = [("Mon", "Mo"), ("Tue", "Di"), ("Wed", "Mi"), ("Thu", "Do"),
 RHYTHMS = [("weekly", "Every week", "Jede Woche"),
            ("twice", "1st and 3rd week of the month", "1. und 3. Woche im Monat"),
            ("monthly", "1st week of the month", "1. Woche im Monat")]
+MAILS = [("always", "After every run", "Nach jedem Lauf"),
+         ("problems", "Only if there is something to do", "Nur wenn etwas zu tun ist"),
+         ("never", "Never", "Nie")]
 TYPES = {"pve": ("Proxmox VE", "Proxmox VE"),
          "pbs": ("Proxmox Backup Server", "Proxmox Backup Server"),
          "both": ("Proxmox VE and Backup Server", "Proxmox VE und Backup Server")}
@@ -466,6 +469,9 @@ def main_page(lang, s, st, message):
     rhythm = "".join(f'<label class="choice"><input type="radio" name="rhythm" value="{key}"'
                      f'{" checked" if key == st.get("RHYTHM") else ""}><span>{t(en, de)}</span></label>'
                      for key, en, de in RHYTHMS)
+    mails = "".join(f'<label class="choice"><input type="radio" name="mail" value="{key}"'
+                    f'{" checked" if key == st.get("MAIL") else ""}><span>{t(en, de)}</span></label>'
+                    for key, en, de in MAILS)
     if st.get("TYPE") == "pbs":
         note = t("Before that, the storage is checked, and that no backup, verification or garbage collection is running.",
                  "Vorher wird geprüft, ob der Speicher in Ordnung ist und kein Backup, keine Prüfung und keine "
@@ -510,15 +516,18 @@ def main_page(lang, s, st, message):
 <pre>systemctl list-timers 'pve-auto-update*'</pre><p>{t("Log of the runs:", "Protokoll der Läufe:")}</p>
 <pre>journalctl -u pve-auto-update</pre></details></form>
 {containers_html(lang, csrf, st)}
-<form class="card" method="post" action="/news"><h2>{t("New versions of this tool", "Neue Versionen dieses Tools")}</h2>
+<form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}</h2>
 <input type="hidden" name="csrf" value="{e(csrf)}">
-<fieldset><label class="choice"><input type="checkbox" name="news" value="yes"{" checked" if st.get("NEWS") == "yes" else ""}>
+<p class="mut">{t("As a mail to root. Proxmox passes it on to the notification targets set up there.",
+                  "Als Mail an root. Proxmox leitet sie an die dort eingerichteten Benachrichtigungsziele weiter.")}</p>
+<fieldset><legend>{t("Report about the runs", "Bericht über die Läufe")}</legend>{mails}</fieldset>
+<fieldset><legend>{t("New versions of this tool", "Neue Versionen dieses Tools")}</legend>
+<label class="choice"><input type="checkbox" name="news" value="yes"{" checked" if st.get("NEWS") == "yes" else ""}>
 <span>{t("Tell me about new versions", "Über neue Versionen benachrichtigen")}<br><span class="mut">{
-    t("Looks on GitHub once a day and sends root one mail per version. Proxmox passes it on to your notification "
-      "targets. Nothing is installed by itself.",
-      "Schaut einmal am Tag bei GitHub nach und schickt root je Version eine Mail. Proxmox leitet sie an deine "
-      "Benachrichtigungsziele weiter. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
-<button class="primary">{t("Save", "Speichern")}</button></form>
+    t("Looks on GitHub once a day, one mail per version. Nothing is installed by itself.",
+      "Schaut einmal am Tag bei GitHub nach, eine Mail je Version. Installiert wird nichts von selbst.")}</span></span></label></fieldset>
+<div class="row"><button class="primary">{t("Save", "Speichern")}</button>
+<button formaction="/testmail">{t("Send test mail", "Testmail schicken")}</button></div></form>
 <section class="card"><h2>{t("Actions", "Aktionen")}</h2><div class="row">
 {button(csrf, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
 <form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>{off}</div>{start}
@@ -622,7 +631,8 @@ class Server(ThreadingHTTPServer):
             log(f"Error: {type(ex).__name__}: {ex}")
 
 
-ACTIONS = {"/off": ("off", "Schedule switched off.", "Zeitplan abgeschaltet."),
+ACTIONS = {"/testmail": ("testmail", "Test mail sent.", "Testmail verschickt."),
+           "/off": ("off", "Schedule switched off.", "Zeitplan abgeschaltet."),
            "/start": ("start", "Update started.", "Update gestartet."),
            "/oldcron": ("oldcron", "Old entry disabled.", "Alter Eintrag stillgelegt.")}
 
@@ -793,8 +803,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.api.containers_allowed(s["ticket"]):
                     raise Problem("This account may not manage containers.", "Dieses Konto darf keine Container verwalten.")
                 action = self.containers(fields), "Container selection saved.", "Container-Auswahl gespeichert."
-            elif path == "/news":
-                action = f"news {'yes' if 'news' in fields else 'no'}", "Setting saved.", "Einstellung gespeichert."
+            elif path == "/notify":
+                action = self.notify(fields), "Setting saved.", "Einstellung gespeichert."
             else:
                 action = ACTIONS.get(path)
             if action:
@@ -817,6 +827,13 @@ class Handler(BaseHTTPRequestHandler):
         if rhythm not in [r[0] for r in RHYTHMS]:
             raise Problem("Please select how often.", "Bitte auswählen, wie oft.")
         return f"set {','.join(days)} {at} {rhythm} {'yes' if 'restart' in fields else 'no'}"
+
+    @staticmethod
+    def notify(fields):
+        mail = fields.get("mail", [""])[0]
+        if mail not in [m[0] for m in MAILS]:
+            raise Problem("Please select when to send a report.", "Bitte auswählen, wann ein Bericht kommt.")
+        return f"notify {mail} {'yes' if 'news' in fields else 'no'}"
 
     @staticmethod
     def containers(fields):

@@ -72,6 +72,15 @@ wird beachtet.
 
 Gäste, die nicht per HA umziehen, fahren mit dem Host herunter. Im Cluster hilft die HA-Shutdown-Policy `migrate`.
 
+## Berichte
+
+Nach jedem Lauf bekommt root eine Mail: das Ergebnis, welche Pakete auf dem Host und in jedem Container aktualisiert
+wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt die Mail, sobald er wieder da ist.
+**Kommt er nicht zurück, gibt es keine Mail.** Eine Überwachung ersetzt das also nicht.
+
+Proxmox leitet Mails an root an die Benachrichtigungsziele weiter, die du eingerichtet hast. In der Weboberfläche kannst
+du Berichte auf Läufe beschränken, bei denen etwas zu tun ist, sie abschalten und eine Testmail schicken.
+
 ## LXC-Container
 
 Standardmäßig aus. Du wählst die Container einzeln aus.
@@ -104,6 +113,7 @@ Der Zeitplan ist ein **systemd-Timer, kein Cronjob**. In `crontab -l` taucht er 
 ```sh
 systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
+pve-auto-update.sh --test-mail    # Testmail an root schicken
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe
 ```

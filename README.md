@@ -70,6 +70,15 @@ A failed update never leads to a restart. A pinned kernel (`proxmox-boot-tool ke
 
 Guests that are not moved by HA are shut down with the host. In a cluster, set the HA shutdown policy to `migrate`.
 
+## Reports
+
+After every run, root gets a mail: the result, which packages were updated on the host and in each container, what was
+skipped and what went wrong. If the host restarts, the mail is sent once it is back. **If it does not come back, there is
+no mail**, so this does not replace monitoring.
+
+Proxmox passes mails to root on to the notification targets you have set up. In the web interface you can choose to get
+reports only if there is something to do, or never, and send a test mail.
+
 ## LXC containers
 
 Off by default. You choose the containers one by one.
@@ -102,6 +111,7 @@ The schedule is a **systemd timer, not a cron job**, so `crontab -l` does not sh
 ```sh
 systemctl list-timers 'pve-auto-update*'   # the schedule and the next run
 pve-auto-update.sh                # text menu
+pve-auto-update.sh --test-mail    # send a test mail to root
 pve-auto-update.sh --check        # show the restart checks, changes nothing
 journalctl -u pve-auto-update     # log of the runs
 ```
