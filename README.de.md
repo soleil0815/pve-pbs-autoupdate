@@ -43,10 +43,14 @@ einschaltest. Ist die Proxmox-Firewall aktiv, gib Port 8016 für dein Admin-Netz
 
 Im Cluster gehört das Tool auf **jeden** Knoten. Jeder Knoten hat seinen eigenen Zeitplan.
 
-Zum Aktualisieren des Tools denselben Befehl noch einmal ausführen. Die Einstellungen bleiben erhalten. Es
-aktualisiert sich nicht selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einer neuen Version. Gibt es
-eine, steht das in der Weboberfläche und root bekommt **eine** Mail. Proxmox leitet Mails an root an die
-Benachrichtigungsziele weiter, die du eingerichtet hast. Abschalten geht in der Weboberfläche.
+### Das Tool aktualisieren
+
+Es aktualisiert sich nie von selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einem neuen Release. Gibt
+es eins, bekommt root **eine** Mail, und die Weboberfläche zeigt einen Knopf zum Aktualisieren. Du kannst auch sofort nach
+einer neuen Version suchen. Die Einstellungen bleiben, und startet die neue Weboberfläche nicht, kommt die alte Version
+zurück. Den Installationsbefehl noch einmal auszuführen geht genauso. Im Cluster gehört das Update auf jeden Knoten.
+
+Die tägliche Suche lässt sich in der Weboberfläche abschalten.
 
 ## Was bei einem Lauf passiert
 
@@ -121,7 +125,8 @@ Standardmäßig aus. Du wählst die Container einzeln aus.
   Container-Auswahl braucht es außerdem `VM.Audit`, `VM.Console` und `VM.Snapshot` auf `/vms`.
 - Der Webserver läuft **ohne Root-Rechte**. Er kann über einen lokalen Socket nur eine feste Liste geprüfter Befehle
   an den Root-Teil schicken.
-- Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und für die Installation.
+- Nach außen geht nur GitHub: für die neueste Versionsnummer (abschaltbar) und zum Installieren oder Aktualisieren des
+  Tools. Ein Update muss ein angemeldeter Administrator starten, und installieren lässt sich nur das neueste Release.
 - Er nutzt das Zertifikat der Proxmox-Oberfläche und braucht außer Python aus Debian nichts weiter.
 - **Port 8016 nie aus dem Internet erreichbar machen.**
 
@@ -134,6 +139,7 @@ Der Zeitplan ist ein **systemd-Timer, kein Cronjob**. In `crontab -l` taucht er 
 ```sh
 systemctl list-timers 'pve-auto-update*'   # der Zeitplan und der nächste Lauf
 pve-auto-update.sh                # Textmenü
+pve-auto-update.sh --self-update  # dieses Tool auf das neueste Release bringen
 pve-auto-update.sh --test-mail    # Testmail an root schicken
 pve-auto-update.sh --check        # Neustart-Bedingungen anzeigen, ändert nichts
 journalctl -u pve-auto-update     # Protokoll der Läufe

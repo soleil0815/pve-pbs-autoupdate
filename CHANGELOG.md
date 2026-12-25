@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 – 2026-12-25
+
+- **Update the tool with a button:** if there is a new version, the web interface offers "Update to …". It still never
+  updates itself. All files come from the tag of the release, are checked before they are installed, and if the web
+  interface does not start afterwards, the old version is put back.
+- Button to look for a new version right away, on the command line `pve-auto-update.sh --self-update`.
+- Only published releases are reported as new. They exist only after the tests on GitHub have passed.
+
 ## 0.3.1 – 2026-12-25
 
 - **Report after a restart:** it got lost if a new run was started before it had been sent. A waiting report is now sent

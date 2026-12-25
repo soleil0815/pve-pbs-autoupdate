@@ -318,8 +318,8 @@ ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
 """
 
 
-def page(lang, title, content, reload=False):
-    refresh = '<meta http-equiv="refresh" content="10">' if reload else ""
+def page(lang, title, content, refresh=""):
+    refresh = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     other, name = ("en", "English") if lang == "de" else ("de", "Deutsch")
     footer = (f'<footer class="mut"><a href="/?lang={other}" hreflang="{other}" lang="{other}">{name}</a> · '
               f'<a href="{SOURCE_URL}" rel="noreferrer">{pick(lang, "Source code", "Quelltext")} (AGPL-3.0)</a> · '
@@ -457,11 +457,18 @@ def main_page(lang, s, st, message):
 
     news = ""
     if st.get("NEWVERSION"):
-        news = (f'<section class="card msg"><h2>{t("New version", "Neue Version")} {e(st["NEWVERSION"])}</h2><p>' +
-                t("To update, run this as root on the host. Your settings are kept.",
-                  "Zum Aktualisieren als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
-                f'</p><pre>{e(INSTALL)}</pre><p><a href="{SOURCE_URL}/blob/main/CHANGELOG.md" rel="noreferrer">'
-                f'{t("What has changed", "Was sich geändert hat")}</a></p></section>')
+        news = (f'<section class="card msg"><h2>{t("New version", "Neue Version")} {e(st["NEWVERSION"])}</h2>'
+                f'<p><a href="{SOURCE_URL}/releases/tag/v{e(st["NEWVERSION"])}" rel="noreferrer">'
+                f'{t("What has changed", "Was sich geändert hat")}</a></p>' +
+                button(csrf, "/selfupdate", t("Update to", "Auf") + " " + st["NEWVERSION"] + t("", " aktualisieren"),
+                       "primary") +
+                f'<details><summary>{t("Update by hand", "Von Hand aktualisieren")}</summary><p>' +
+                t("Run this as root on the host. Your settings are kept.",
+                  "Als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
+                f'</p><pre>{e(INSTALL)}</pre></details></section>')
+    if st.get("SELFUPDATE"):
+        news = message_html(False, t("The last update of this tool failed", "Die letzte Aktualisierung des Tools ist gescheitert")
+                            + ": " + st["SELFUPDATE"] + ".") + news
 
     chosen = st.get("DAYS", "").split(",")
     days = "".join(f'<label><input type="checkbox" name="day" value="{en}"{" checked" if en in chosen else ""}>'
@@ -536,13 +543,14 @@ def main_page(lang, s, st, message):
       "Mailadresse hinterlegt ist.")}</p></details></form>
 <section class="card"><h2>{t("Actions", "Aktionen")}</h2><div class="row">
 {button(csrf, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
-<form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>{off}</div>{start}
+<form method="get" action="/log"><button>{t("Log", "Protokoll")}</button></form>
+{button(csrf, "/checkversion", t("Look for a new version", "Nach neuer Version suchen"))}{off}</div>{start}
 <details><summary>{t("Remove completely …", "Komplett entfernen …")}</summary><p>{
     t("Deletes schedule, settings and this web interface from the host. Installed updates and container snapshots stay. "
       "A disabled old cron entry has to be switched on again by hand.",
       "Löscht Zeitplan, Einstellungen und diese Weboberfläche vom Host. Installierte Updates und Container-Snapshots "
       "bleiben. Einen stillgelegten alten Cron-Eintrag musst du selbst wieder einschalten.")}</p>
-{button(csrf, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", running)
+{button(csrf, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", "10" if running else "")
 
 
 CHECKS = {"cluster_ok": ("Cluster", "Cluster"), "tasks_ok": ("Running tasks", "Laufende Aufgaben"),
@@ -796,6 +804,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.home(self.cookie("", 0))
             if path == "/check":
                 return self.send(check_page(lang, s, command(lang, "check")))
+            if path == "/checkversion":
+                found = command(lang, "checkversion").strip()
+                s["message"] = ((True, f"Version {found} is available.", f"Version {found} ist verfügbar.") if found else
+                                (True, "You already have the newest version.", "Du hast schon die neueste Version."))
+                return self.home()
+            if path == "/selfupdate":
+                command(lang, "selfupdate")
+                log(f"{s['name']} from {self.address}: selfupdate")
+                return self.send(page(lang, "Proxmox Auto-Update", "<h1>" + pick(
+                    lang, "The tool is being updated", "Das Tool wird aktualisiert") + "</h1><p>" + pick(
+                    lang, "This takes about half a minute. Then this page goes back to the start by itself, and you sign in again.",
+                    "Das dauert etwa eine halbe Minute. Danach geht es von selbst zurück zur Startseite, und du meldest dich "
+                    "neu an.") + "</p>", refresh="30;url=/"))
             if path == "/uninstall":
                 command(lang, "uninstall")
                 log(f"{s['name']} from {self.address}: uninstall")
