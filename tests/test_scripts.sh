@@ -105,8 +105,24 @@ MAIL_DELAY=0 "$repo/pve-auto-update.sh" --after-restart
 check "a new run sends the waiting report first" "$(subjects)" "$node: packages updated: 1, restarted
 $node: nothing to update on the host"
 
+# Reports only if something was updated or went wrong
+echo MAIL=problems >>/etc/pve-auto-update.conf
+rm -f "$tmp/mail"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "nothing updated: no report" "$(subjects)" ""
+echo "installed foo 1" >"$tmp/packages"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+check "something updated: report" "$(subjects)" "$node: packages updated: 1"
+: >/run/reboot-required
+echo "installed foo 1" >"$tmp/packages"; rm -f "$tmp/mail"
+"$repo/pve-auto-update.sh" --run >/dev/null 2>&1
+echo other >"$state/report.restart"
+MAIL_DELAY=0 "$repo/pve-auto-update.sh" --after-restart >/dev/null
+check "something updated: report after the restart" "$(subjects)" "$node: packages updated: 1, restarted"
+rm -f /run/reboot-required
+
 fake apt-get 'exit 100'
-rm -f "$tmp/mail"; echo MAIL=problems >>/etc/pve-auto-update.conf
+rm -f "$tmp/mail"
 "$repo/pve-auto-update.sh" --run >/dev/null 2>&1
 check "report about a failed update" "$(subjects)" "$node: please check - Update failed, see the log"
 rm -f "$tmp/mail"; echo MAIL=never >>/etc/pve-auto-update.conf

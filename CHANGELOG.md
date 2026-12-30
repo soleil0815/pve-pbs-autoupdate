@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2 – 2026-12-30
+
+- **Fixed: no report although updates were installed.** The setting "Only if there is something to do" only reported
+  problems. It is now called "Only if something was updated or went wrong" and does just that, for the host and for
+  containers. Your setting is kept.
+- After a restart, the report is sent five minutes after the host has finished booting instead of one, so that network and
+  mail server are ready.
+- The log says whether the report was sent, failed, or was left out because of the setting.
+
 ## 0.7.1 – 2026-12-26
 
 - **Mails only go straight through a mail target** that is set up in Proxmox. The mail to root through the matchers is gone.

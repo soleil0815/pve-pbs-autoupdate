@@ -97,12 +97,12 @@ Guests that are not moved by HA are shut down with the host. In a cluster, set t
 ## Reports
 
 After every run you get a report: the result, which packages were updated on the host and in each container, what was
-skipped and what went wrong. If the host restarts, it is sent about a minute after it is back up. **If it does not come
+skipped and what went wrong. If the host restarts, it is sent about five minutes after it is back up. **If it does not come
 back, there is no report**, so this does not replace monitoring.
 
 They are sent **straight through a mail target that is set up in Proxmox**, with its server, sign-in and sender. There is
 nothing to set up twice, and the notification matchers are not used. In the web interface you can choose the target, enter
-one or more recipients, get reports only if there is something to do, or never, and send a test mail. If the field for the
+one or more recipients, get reports only if something was updated or went wrong, or never, and send a test mail. If the field for the
 recipients is empty, the addresses of the target are used.
 
 <img src=".github/readme/notifications-en.png" width="560" alt="Notification settings with mail target and recipients">

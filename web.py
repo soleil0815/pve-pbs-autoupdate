@@ -50,7 +50,7 @@ RHYTHMS = [("weekly", "Every week", "Jede Woche"),
            ("twice", "1st and 3rd week of the month", "1. und 3. Woche im Monat"),
            ("monthly", "1st week of the month", "1. Woche im Monat")]
 MAILS = [("always", "After every run", "Nach jedem Lauf"),
-         ("problems", "Only if there is something to do", "Nur wenn etwas zu tun ist"),
+         ("problems", "Only if something was updated or went wrong", "Nur wenn etwas aktualisiert wurde oder schiefging"),
          ("never", "Never", "Nie")]
 def targets_of(st):
     """The mail targets of Proxmox: [(name, recipients)]. The one Proxmox brings along is only
