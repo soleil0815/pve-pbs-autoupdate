@@ -29,7 +29,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.7.1
+VERSION=0.7.2
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -43,7 +43,7 @@ export PATH LC_ALL DEBIAN_FRONTEND HOME
 WAIT_MIN=60
 
 # Seconds between the end of the boot and the report, so that guests can come up
-MAIL_DELAY=${MAIL_DELAY:-60}
+MAIL_DELAY=${MAIL_DELAY:-300}
 
 # Seconds to wait before asking whether the new web interface is running
 SETTLE=${SETTLE:-10}
@@ -1140,7 +1140,7 @@ Hinweise auf neue Versionen an.")"
 report_begin() {
     CT_RESULT_EN='' CT_RESULT_DE=''
     mkdir -p "$STATE_DIR" && : >"$REPORT" && printf '%s 0 ok\n' "$(date +%s)" >"$REPORT.head"
-    rm -f "$REPORT.restart"
+    rm -f "$REPORT.restart" "$REPORT.changed"
 }
 
 # note ENGLISH GERMAN - one line in the report
@@ -1174,6 +1174,7 @@ note_changes() {
         note "  No packages changed" "  Keine Pakete geändert"
         return 0
     fi
+    : >"$REPORT.changed"
     for kind in U N R; do
         count=$(printf '%s\n' "$changes" | grep -c "^$kind")
         [ "$count" -gt 0 ] || continue
@@ -1190,9 +1191,16 @@ note_changes() {
 # Sends the report, if the settings ask for it
 report_send() {
     read -r started packages state <"$REPORT.head" || return 1
+    # "problems" also stands for: packages were changed, on the host or in a container
+    wanted=yes
     case $MAIL,$state in
-        never,*|problems,ok) return 0 ;;
+        never,*) wanted=no ;;
+        problems,ok) [ -f "$REPORT.changed" ] || wanted=no ;;
     esac
+    if [ "$wanted" = no ]; then
+        log "[INFO]" "No report, as set under Notifications." "Kein Bericht, so ist es unter Benachrichtigungen eingestellt."
+        return 0
+    fi
     last=$(sed -n "$(m 2 3)p" "$STATE_DIR/last-run")
     if [ "$state" = problem ]; then
         subject=$(m "$NODE: please check - $last" "$NODE: bitte prüfen - $last")
@@ -1217,7 +1225,7 @@ report_send() {
         tail_lines="$tail_lines
 "
     fi
-    if ! tell "$subject" "$(m \
+    if tell "$subject" "$(m \
 "Result:   $last
 Host:     $NODE
 Started:  $begin, took $minutes min" \
@@ -1229,6 +1237,8 @@ $body
 $tail_lines
 $(m "Full log:" "Ganzes Protokoll:") journalctl -u pve-auto-update
 $(m "Settings:" "Einstellungen:") https://$(uname -n):$WEB_PORT"; then
+        log "[INFO]" "Report sent." "Bericht verschickt."
+    else
         log "[WARN]" "The report could not be sent." "Der Bericht konnte nicht verschickt werden."
     fi
 }

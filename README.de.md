@@ -100,13 +100,13 @@ Gäste, die nicht per HA umziehen, fahren mit dem Host herunter. Im Cluster hilf
 ## Berichte
 
 Nach jedem Lauf bekommst du einen Bericht: das Ergebnis, welche Pakete auf dem Host und in jedem Container aktualisiert
-wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt der Bericht etwa eine Minute, nachdem er
+wurden, was übersprungen wurde und was schiefging. Startet der Host neu, kommt der Bericht etwa fünf Minuten, nachdem er
 wieder da ist. **Kommt der Host nicht zurück, kommt auch kein Bericht.** Eine Überwachung ersetzt das also nicht.
 
 Verschickt werden sie **direkt über ein Mailziel, das in Proxmox eingerichtet ist**, mit dessen Server, Anmeldung und
 Absender. Du musst also nichts doppelt einstellen, und die Benachrichtigungs-Matcher spielen keine Rolle. In der
 Weboberfläche wählst du das Ziel, trägst einen oder mehrere Empfänger ein, beschränkst die Berichte auf Läufe, bei denen
-etwas zu tun ist, schaltest sie ab oder schickst eine Testmail. Bleibt das Feld für die Empfänger leer, gelten die Adressen
+etwas aktualisiert wurde oder schiefging, schaltest sie ab oder schickst eine Testmail. Bleibt das Feld für die Empfänger leer, gelten die Adressen
 aus dem Ziel.
 
 <img src=".github/readme/notifications-de.png" width="560" alt="Einstellungen der Benachrichtigungen mit Mailziel und Empfängern">
