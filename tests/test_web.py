@@ -129,7 +129,7 @@ class Input(unittest.TestCase):
             self.assertNotIn("<script", html)
             for form in html.split("<form")[1:]:
                 form = form.split("</form>")[0]
-                if not any(x in form for x in ('"/logout"', '"/push"', '"/rollout"', '"/spread"')):
+                if not any(x in form for x in ('"/logout"', '"/checkversion"', '"/selfupdate"', '"/push"', '"/rollout"', '"/spread"')):
                     self.assertIn('name="node" value="pve2"', form)
 
     def test_rights_on_the_other_node_count(self):
@@ -152,6 +152,15 @@ class Input(unittest.TestCase):
             with self.assertRaises(web.Problem):
                 h.chosen_node(s, {"node": [node]})
         self.assertEqual(asked, ["pve2", "pve3"])
+
+    def test_version_is_shown_on_every_node(self):
+        s = {"csrf": "x", "name": "root@pam"}
+        st = {"OLDCRON": [], "CTDATA": [], "TARGET": [], "NODE": "pve2", "VERSION": "0.1.0"}
+        for own, there, gone in (({"CHECKED": "1"}, "Up to date", "/selfupdate"), ({}, "Not checked", "Up to date"),
+                                 ({"NEWVERSION": "0.9.0"}, "/selfupdate", "Up to date")):
+            html = web.main_page("en", s, st, "", [dict(st, HOST="pve1", STATE="ok", **own)], "pve2")
+            self.assertIn(there, html)
+            self.assertNotIn(gone, html)
 
     def test_output_is_escaped(self):
         bad = "<script>"

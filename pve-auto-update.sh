@@ -29,7 +29,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.7.2
+VERSION=0.8.0
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
@@ -1501,6 +1501,7 @@ show_status() {
         DAYS "$DAYS" TIME "$TIME" RHYTHM "$RHYTHM" RESTART "$RESTART" \
         RUNNING "$busy" CLUSTER "$cluster" LAST "$last" \
         NEWS "$NEWS" MAIL "$MAIL" NEWVERSION "$(new_version)" \
+        CHECKED "$(stat -c %Y "$STATE_DIR/newest" 2>/dev/null)" \
         UPDATING "$updating" SELFUPDATE "$(sed -n "$(m 1 2)p" "$STATE_DIR/self-update" 2>/dev/null)"
     printf '%s=%s\n' VIA "$VIA" TO "$TO"
     mail_target '' 2>/dev/null | sed 's/^/TARGET=/'

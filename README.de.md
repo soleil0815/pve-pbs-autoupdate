@@ -15,7 +15,7 @@ Die Weboberfläche gibt es auf **Deutsch und Englisch**.
 > steht in keiner Verbindung zur Proxmox Server Solutions GmbH. Proxmox ist deren eingetragene Marke.
 
 <p align="center">
-  <img src=".github/readme/overview-de.png" alt="Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart" width="80%"><br>
+  <img src=".github/readme/overview-de.png" alt="Überblick: Version, nächstes Update, letzter Lauf und Einstellungen" width="80%"><br>
   <sub>Zeitplan: Wochentage, Uhrzeit, Rhythmus, automatischer Neustart</sub>
 </p>
 
@@ -45,10 +45,11 @@ Im Cluster reicht für den Anfang ein Knoten, siehe [Cluster](#cluster).
 
 ### Das Tool aktualisieren
 
-Es aktualisiert sich nie von selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einem neuen Release. Gibt
-es eins, bekommst du **eine** Mail, und die Weboberfläche zeigt einen Knopf zum Aktualisieren. Du kannst auch sofort nach
-einer neuen Version suchen. Die Einstellungen bleiben, und startet die neue Weboberfläche nicht, kommt die alte Version
-zurück. Den Installationsbefehl noch einmal auszuführen geht genauso. Im Cluster aktualisiert der Knopf alle Knoten.
+Es aktualisiert sich nie von selbst, sagt aber Bescheid: Einmal am Tag schaut es bei GitHub nach einem neuen Release.
+Gibt es eins, bekommst du **eine** Mail, und die Weboberfläche zeigt oben einen Knopf zum Aktualisieren. Sonst steht
+dort, dass du aktuell bist und wann zuletzt gesucht wurde. Du kannst auch sofort nach einer neuen Version suchen. Die
+Einstellungen bleiben, und startet die neue Weboberfläche nicht, kommt die alte Version zurück. Den Installationsbefehl
+noch einmal auszuführen geht genauso. Im Cluster aktualisiert der Knopf alle Knoten.
 
 Die tägliche Suche lässt sich in der Weboberfläche abschalten.
 
