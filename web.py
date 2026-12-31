@@ -359,6 +359,8 @@ ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
 
 def page(lang, title, content, refresh=""):
     refresh = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
+    if title != "Proxmox Auto-Update":
+        title = "Proxmox Auto-Update – " + title
     other, name = ("en", "English") if lang == "de" else ("de", "Deutsch")
     footer = (f'<footer class="mut"><a href="/?lang={other}" hreflang="{other}" lang="{other}">{name}</a> · '
               f'<a href="{SOURCE_URL}" rel="noreferrer">{pick(lang, "Source code", "Quelltext")} (AGPL-3.0)</a> · '

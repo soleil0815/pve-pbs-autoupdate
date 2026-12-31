@@ -29,7 +29,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # https://github.com/soleil0815/pve-pbs-autoupdate
 
-VERSION=0.8.0
+VERSION=0.8.1
 
 set -u
 ENV_LANG=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
