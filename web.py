@@ -340,8 +340,18 @@ color:var(--fg);cursor:pointer}footer{margin:1.5rem 0}button.primary{background:
 details{margin-top:.9rem}summary{cursor:pointer}.row{display:flex;flex-wrap:wrap;gap:.6rem}.msg{border-left:4px solid var(--ok)}.msg.bad{border-color:var(--bad)}
 .warn{background:var(--warn);color:var(--warnfg)}.ok{color:var(--ok)}.bad{color:var(--bad)}
 pre{overflow:auto;max-height:26rem;margin:0;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}
-.nodes li{padding:.6rem 0;border-top:1px solid var(--line)}.nodes form{margin-top:.5rem}
+.nodes li{padding:.6rem .8rem;border:1px solid var(--line);border-radius:8px;margin-top:.5rem}.nodes form{margin-top:.5rem}
+.nodes li.here{border-color:var(--acc);box-shadow:inset 4px 0 0 var(--acc)}
+.nodes li>div:first-child{display:flex;flex-wrap:wrap;gap:0 1rem;justify-content:space-between}.nodes ul+form{margin-top:.9rem}
 [aria-current]{color:inherit;text-decoration:none}
+.tool{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:center;justify-content:space-between;padding:.8rem 1.1rem}
+.tool.new{border-left:4px solid var(--acc)}.tool details{flex-basis:100%;margin:0}
+.actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:1rem}.actions details{margin:0}.actions details[open]{flex-basis:100%}
+.actions summary{display:inline-block;list-style:none;padding:.55rem 1.1rem;border:1px solid var(--line);border-radius:8px}
+.actions summary::-webkit-details-marker{display:none}
+.set{padding:0}.set>h2{padding:1.1rem 1.1rem 0}.set>details{margin:0;border-top:1px solid var(--line)}.set>details:first-child{border-top:0}
+.set>details>summary{padding:.9rem 1.1rem}.set>details>summary b+span{display:block;margin-left:1.05rem}
+.set>details>:not(summary){padding:.3rem 1.1rem 1.1rem}.set>details>*>p:first-of-type{margin-top:0}
 ul{list-style:none;padding:0;margin:0}li{padding:.25rem 0}a{color:var(--acc)}
 .login{max-width:24rem;margin:8vh auto 0}
 """
@@ -425,7 +435,13 @@ SYSTEMS = {"debian": "Debian", "devuan": "Devuan", "ubuntu": "Ubuntu", "alpine":
 UNSUPPORTED = {"gentoo", "nixos"}
 
 
-def containers_html(lang, key, st, where=""):
+def section(title, now, content, is_open=False):
+    """One group of settings. Closed, it shows what is set at the moment."""
+    return (f'<details{" open" if is_open else ""}><summary><b>{title}</b> <span class="mut">{e(now)}</span></summary>'
+            f'{content}</details>')
+
+
+def containers_html(lang, key, st):
     if "CT" not in st:
         return ""
     chosen = st.get("CT_LIST", "").split(",")
@@ -442,8 +458,10 @@ def containers_html(lang, key, st, where=""):
                     f'<span>{e(number)} {e(name)}<br><span class="mut">{e(info)}</span></span></label>')
     listing = "".join(rows) or '<p class="mut">' + pick(
         lang, "There are no containers on this host.", "Auf diesem Host gibt es keine Container.") + "</p>"
-    return f"""<form class="card" method="post" action="/containers">
-<h2>{pick(lang, "LXC containers", "LXC-Container")}{where}</h2>{key}
+    count = len([x for x in chosen if x])
+    now = (pick(lang, "Are not updated", "Werden nicht aktualisiert") if st["CT"] != "yes" or not count else
+           pick(lang, f"{count} selected", f"{count} ausgewählt"))
+    return section(pick(lang, "LXC containers", "LXC-Container"), now, f"""<form method="post" action="/containers">{key}
 <fieldset><label class="choice"><input type="checkbox" name="on" value="yes"{" checked" if st["CT"] == "yes" else ""}>
 <span>{pick(lang, "Update selected containers too", "Ausgewählte Container mit aktualisieren")}<br>
 <span class="mut">{pick(lang, "Runs before the host update. Updates the system packages, not Docker images or "
@@ -458,7 +476,7 @@ def containers_html(lang, key, st, where=""):
                         "cannot do that, the container is skipped unless you tick this box.",
                         "Vor jedem Update entsteht ein Snapshot, der letzte bleibt liegen. Kann der Speicher das "
                         "nicht, wird der Container übersprungen, außer du setzt diesen Haken.")}</span></span></label></fieldset>
-<button class="primary">{pick(lang, "Save containers", "Container speichern")}</button></form>"""
+<button class="primary">{pick(lang, "Save containers", "Container speichern")}</button></form>""")
 
 
 def cluster_html(lang, s, nodes, here, busy, new):
@@ -486,18 +504,22 @@ def cluster_html(lang, s, nodes, here, busy, new):
                 line = t("No schedule active", "Kein Zeitplan aktiv")
             when, _, what = n.get("LAST", "").partition(" ")
             info = [t("Last run", "Letzter Lauf") + f": {point_in_time(lang, when)}, {what}"] if what else []
-            version = f'{t("Version", "Version")} {n.get("VERSION", "")}'
-            if older(n.get("VERSION", ""), own):
-                outdated = True
-                version += t(", outdated", ", veraltet")
-            extra = "<br>".join(e(x) for x in info + [version])
+            # The own version is at the top of the page, so only name the others that differ
+            if n.get("VERSION", "") != own:
+                version = f'{t("Version", "Version")} {n.get("VERSION", "")}'
+                if older(n.get("VERSION", ""), own):
+                    outdated = True
+                    version += t(", outdated", ", veraltet")
+                info.append(version)
+            extra = "<br>".join(e(x) for x in info)
             if n.get("SELFUPDATE") and n is not nodes[0]:
                 extra += f'<br><span class="bad">{e(n["SELFUPDATE"])}</span>'
         else:
             name, line = e(host), states.get(n["STATE"], "")
             if n["STATE"] == "missing" and not busy:
                 extra = button(hidden(s, host), "/push", t(f"Install on {host}", f"Auf {host} installieren"))
-        rows.append(f'<li><b>{name}</b><br>{e(line)}<div class="mut">{extra}</div></li>')
+        rows.append(f'<li{" class=here" if host == here else ""}><div><b>{name}</b><span>{e(line)}</span></div>'
+                    f'<div class="mut">{extra}</div></li>')
     spread = ""
     if len(missing) > 1 and not busy and not new:
         spread = button(hidden(s), "/rollout", t(f"Install {own} on all nodes", f"{own} auf allen Knoten installieren"),
@@ -506,8 +528,8 @@ def cluster_html(lang, s, nodes, here, busy, new):
         spread = button(hidden(s), "/spread", t(f"Update the other nodes to {own}",
                                                 f"Andere Knoten auf {own} aktualisieren"), "primary")
     return f"""<section class="card nodes"><h2>{t("Nodes in the cluster", "Knoten im Cluster")}</h2>
-<p class="mut">{t("Choose a node to change its settings below.",
-                  "Wähle einen Knoten, um unten seine Einstellungen zu ändern.")}</p>
+<p class="mut">{t("Choose a node to see it and change its settings below.",
+                  "Wähle einen Knoten, um ihn unten zu sehen und einzustellen.")}</p>
 <ul>{"".join(rows)}</ul>{spread}</section>"""
 
 
@@ -518,6 +540,39 @@ def older(a, b):
         return False
 
 
+def tool_html(lang, s, own, cluster, updating):
+    """The version of this tool: is it the newest one, and if not, the button to update it."""
+    def t(en, de):
+        return pick(lang, en, de)
+
+    if updating:
+        return message_html(True, t("The tool is being updated. This page reloads by itself.",
+                                    "Das Tool wird gerade aktualisiert. Die Seite lädt sich selbst neu."))
+    failed = message_html(False, t("The last update of this tool failed", "Die letzte Aktualisierung des Tools ist gescheitert")
+                          + ": " + own["SELFUPDATE"] + ".") if own.get("SELFUPDATE") else ""
+    version = f'{t("Version", "Version")} {e(own.get("VERSION", ""))}'
+    checked = point_in_time(lang, own.get("CHECKED", ""))
+    new = own.get("NEWVERSION")
+    if not new:
+        line = (t("Up to date, last checked", "Aktuell, zuletzt geprüft") + ": " + checked if checked else
+                t("Not checked for a new version yet", "Noch nicht nach einer neuen Version gesucht"))
+        return (f'{failed}<section class="card tool"><div><b>{version}</b><br><span class="mut">{e(line)}</span></div>'
+                f'{button(hidden(s), "/checkversion", t("Look for a new version", "Nach neuer Version suchen"))}</section>')
+    order = "<p>" + t("The button updates this node first, then the others one after the other. If one of them fails, "
+                      "the rest stay as they are.",
+                      "Der Knopf aktualisiert zuerst diesen Knoten, dann nacheinander die anderen. Klappt es bei einem "
+                      "nicht, bleiben die übrigen, wie sie sind.") + "</p>" if cluster else ""
+    return (f'{failed}<section class="card tool new"><div><b>{t("New version", "Neue Version")} {e(new)}</b><br>'
+            f'<span class="mut">{t("Installed", "Installiert")}: {e(own.get("VERSION", ""))}</span> · '
+            f'<a href="{SOURCE_URL}/releases/tag/v{e(new)}" rel="noreferrer">'
+            f'{t("What has changed", "Was sich geändert hat")}</a></div>' +
+            button(hidden(s), "/selfupdate", t("Update to", "Auf") + " " + new + t("", " aktualisieren"), "primary") +
+            f'<details><summary>{t("More about the update", "Mehr zur Aktualisierung")}</summary>{order}<p>' +
+            t("By hand: run this as root on the host. Your settings are kept.",
+              "Von Hand: als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
+            f'</p><pre>{e(INSTALL)}</pre></details></section>')
+
+
 def main_page(lang, s, st, message, nodes=(), node=""):
     """nodes: all nodes of a cluster, this one first. node: another node that was chosen."""
     def t(en, de):
@@ -525,7 +580,8 @@ def main_page(lang, s, st, message, nodes=(), node=""):
 
     key = hidden(s, node)
     where = f' – {e(st.get("NODE", ""))}' if nodes else ""
-    updating = not node and st.get("UPDATING") == "yes"
+    own = nodes[0] if nodes else st      # the tool itself is looked after from this node
+    updating = own.get("UPDATING") == "yes"
     active = st.get("ACTIVE") == "yes"
     running = st.get("RUNNING") == "yes"
     restart = st.get("RESTART") == "yes"
@@ -533,11 +589,11 @@ def main_page(lang, s, st, message, nodes=(), node=""):
         state = (f'<div class="big">{t("Update is running", "Update läuft gerade")}</div>'
                  f'<div class="mut">{t("This page reloads by itself.", "Die Seite lädt sich selbst neu.")}</div>')
     elif active:
-        state = (f'<div class="mut">{t("Next update", "Nächstes Update")}</div><div class="big">'
+        state = (f'<div class="mut">{t("Next update", "Nächstes Update")}{where}</div><div class="big">'
                  f'{e(point_in_time(lang, st.get("NEXT")) or t("scheduled", "geplant"))}</div>')
     else:
         state = (f'<div class="big">{t("No schedule active", "Kein Zeitplan aktiv")}</div>'
-                 f'<div class="mut">{t("Choose day and time below.", "Wähle unten Tag und Uhrzeit.")}</div>')
+                 f'<div class="mut">{t("Choose day and time under Schedule.", "Wähle unter Zeitplan Tag und Uhrzeit.")}</div>')
     when, _, what = st.get("LAST", "").partition(" ")
     if what:
         state += f'<p class="mut">{t("Last run", "Letzter Lauf")}: {e(point_in_time(lang, when))}<br>{e(what)}</p>'
@@ -551,30 +607,9 @@ def main_page(lang, s, st, message, nodes=(), node=""):
                  "Er startet zusätzlich ein Update. Beim Stilllegen wird die crontab vorher in /root gesichert.") +
                f'</p>{button(key, "/oldcron", t("Disable old entry", "Alten Eintrag stilllegen"))}</section>')
 
-    news = ""
-    if updating:
-        news = message_html(True, t("The tool is being updated. This page reloads by itself.",
-                                    "Das Tool wird gerade aktualisiert. Die Seite lädt sich selbst neu."))
-    elif st.get("NEWVERSION") and not node:
-        order = "<p>" + t("Updates this node first, then the others one after the other. If one of them fails, the rest "
-                          "stay as they are.",
-                          "Aktualisiert zuerst diesen Knoten, dann nacheinander die anderen. Klappt es bei einem nicht, "
-                          "bleiben die übrigen, wie sie sind.") + "</p>" if nodes else ""
-        news = (f'<section class="card msg"><h2>{t("New version", "Neue Version")} {e(st["NEWVERSION"])}</h2>'
-                f'<p><a href="{SOURCE_URL}/releases/tag/v{e(st["NEWVERSION"])}" rel="noreferrer">'
-                f'{t("What has changed", "Was sich geändert hat")}</a></p>{order}' +
-                button(key, "/selfupdate", t("Update to", "Auf") + " " + st["NEWVERSION"] + t("", " aktualisieren"),
-                       "primary") +
-                f'<details><summary>{t("Update by hand", "Von Hand aktualisieren")}</summary><p>' +
-                t("Run this as root on the host. Your settings are kept.",
-                  "Als root auf dem Host ausführen. Deine Einstellungen bleiben.") +
-                f'</p><pre>{e(INSTALL)}</pre></details></section>')
-    if st.get("SELFUPDATE") and not node:
-        news = message_html(False, t("The last update of this tool failed", "Die letzte Aktualisierung des Tools ist gescheitert")
-                            + ": " + st["SELFUPDATE"] + ".") + news
-
+    news = tool_html(lang, s, own, bool(nodes), updating)
     if nodes:
-        news += cluster_html(lang, s, nodes, node or nodes[0]["HOST"], updating, st.get("NEWVERSION") and not node)
+        news += cluster_html(lang, s, nodes, node or nodes[0]["HOST"], updating, own.get("NEWVERSION"))
     chosen = st.get("DAYS", "").split(",")
     days = "".join(f'<label><input type="checkbox" name="day" value="{en}"{" checked" if en in chosen else ""}>'
                    f"<span>{t(en, de)}</span></label>" for en, de in DAYS)
@@ -615,20 +650,26 @@ def main_page(lang, s, st, message, nodes=(), node=""):
                                             "Give each node a different time, so that not all of them update at once.",
                                             "Stell für jeden Knoten eine andere Zeit ein, damit nicht alle zugleich "
                                             "aktualisieren.") + "</p>"
-    off = button(key, "/off", t("Switch schedule off", "Zeitplan abschalten")) if active else ""
+    off = f'<button formaction="/off" formnovalidate>{t("Switch schedule off", "Zeitplan abschalten")}</button>' if active else ""
     start = ""
     if not running:
         after = (t("The update starts right away. After that, the host restarts if needed.",
                    "Das Update startet sofort, danach startet der Host bei Bedarf neu.") if restart else
                  t("The update starts right away, without a restart.", "Das Update startet sofort, ohne Neustart."))
-        start = (f'<details><summary>{t("Update now …", "Jetzt aktualisieren …")}</summary><p>{after}</p>'
+        start = (f'<details><summary>{t("Update host now …", "Host jetzt aktualisieren …")}</summary><p>{after}</p>'
                  f'{button(key, "/start", t("Yes, update now", "Ja, jetzt aktualisieren"), "primary")}</details>')
-    kind = TYPES.get(st.get("TYPE"))
-    info = " · ".join(filter(None, (kind and t(*kind), st.get("NODE"),
-                                    st.get("VERSION") and f'{t("Version", "Version")} {st["VERSION"]}')))
-    return page(lang, "Proxmox Auto-Update", f"""{header_html(lang, s, info)}{message}
-{news}<section class="card">{state}</section>{old}
-<form class="card" method="post" action="/set"><h2>{t("Schedule", "Zeitplan")}{where}</h2>
+    log_button = (f'<form method="get" action="/log">{f'<input type="hidden" name="node" value="{e(node)}">' if node else ""}'
+                  f'<button>{t("Log", "Protokoll")}</button></form>')
+    state += (f'<div class="actions">{start}{log_button}'
+              f'{button(key, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}</div>')
+
+    schedule_now = t("Switched off", "Abgeschaltet")
+    if active:
+        schedule_now = ", ".join([
+            " ".join(t(en, de) for en, de in DAYS if en in chosen) + " " + st.get("TIME", ""),
+            *(t(en, de)[0].lower() + t(en, de)[1:] for name, en, de in RHYTHMS if name == st.get("RHYTHM")),
+            t("with restart", "mit Neustart") if restart else t("without restart", "ohne Neustart")])
+    schedule = section(t("Schedule", "Zeitplan"), schedule_now, f"""<div><form method="post" action="/set">
 {key}
 <fieldset><legend>{t("Weekdays", "Wochentage")}</legend><div class="days">{days}</div></fieldset>
 <fieldset><label class="lab" for="z">{t("Time", "Uhrzeit")}</label>
@@ -638,15 +679,19 @@ def main_page(lang, s, st, message, nodes=(), node=""):
 <input type="checkbox" name="restart" value="yes"{" checked" if restart else ""}>
 <span>{t("Restart automatically if needed", "Automatisch neu starten, wenn es nötig ist")}<br>
 <span class="mut">{note}</span></span></label></fieldset>
-<button class="primary">{t("Save", "Speichern") if active else t("Switch schedule on", "Zeitplan einschalten")}</button>
-{cluster}
+{cluster}<div class="row"><button class="primary">{t("Save", "Speichern") if active else t("Switch schedule on", "Zeitplan einschalten")}</button>
+{off}</div></form>
 <details><summary>{t("Where to find the schedule on the host", "Wo der Zeitplan auf dem Host steht")}</summary><p>{
     t("It is a systemd timer, not a cron job. So it does not appear in crontab -l. On the host you can see it with:",
       "Es ist ein systemd-Timer, kein Cronjob. Deshalb taucht er in crontab -l nicht auf. Auf dem Host siehst du ihn mit:")}</p>
 <pre>systemctl list-timers 'pve-auto-update*'</pre><p>{t("Log of the runs:", "Protokoll der Läufe:")}</p>
-<pre>journalctl -u pve-auto-update</pre></details></form>
-{containers_html(lang, key, st, where)}
-<form class="card" method="post" action="/notify"><h2>{t("Notifications", "Benachrichtigungen")}{where}</h2>
+<pre>journalctl -u pve-auto-update</pre></details></div>""", not active and not running)
+
+    notify_now = "".join(t(en, de) for name, en, de in MAILS if name == st.get("MAIL"))
+    if st.get("MAIL") != "never":
+        to = st.get("TO", "").replace(",", ", ") or dict(targets).get(chosen_target, "")
+        notify_now += t(", to ", ", an ") + to if to else ""
+    notifications = section(t("Notifications", "Benachrichtigungen"), notify_now, f"""<form method="post" action="/notify">
 {key}
 <p class="mut">{t("Sent straight through a mail target that is set up in Proxmox. The matchers are not used.",
                   "Gehen direkt über ein Mailziel, das in Proxmox eingerichtet ist. Die Matcher spielen keine Rolle.")}</p>{unsent}
@@ -665,17 +710,20 @@ def main_page(lang, s, st, message, nodes=(), node=""):
 <button formaction="/testmail">{t("Save and send test mail", "Speichern und Testmail schicken")}</button></div>
 <details><summary>{t("The test mail does not arrive?", "Die Testmail kommt nicht an?")}</summary><p>{
     t("Test the target in Proxmox as well. If the mail server accepted the mail, it may be in the spam folder.",
-      "Teste auch das Ziel in Proxmox. Hat der Mailserver die Mail angenommen, liegt sie vielleicht im Spamordner.")}</p></details></form>
-<section class="card"><h2>{t("Actions", "Aktionen")}{where}</h2><div class="row">
-{button(key, "/check", t("Check restart conditions", "Neustart-Bedingungen prüfen"))}
-<form method="get" action="/log">{f'<input type="hidden" name="node" value="{e(node)}">' if node else ""}<button>{t("Log", "Protokoll")}</button></form>
-{"" if node else button(key, "/checkversion", t("Look for a new version", "Nach neuer Version suchen"))}{off}</div>{start}
-<details><summary>{t("Remove completely …", "Komplett entfernen …")}</summary><p>{
+      "Teste auch das Ziel in Proxmox. Hat der Mailserver die Mail angenommen, liegt sie vielleicht im Spamordner.")}</p></details></form>""", bool(unsent) or not targets)
+
+    remove = section(t("Remove", "Entfernen"), t("Take the tool off this host", "Das Tool von diesem Host löschen"), f"""<div><p>{
     t("Deletes schedule, settings and this web interface from the host. Installed updates and container snapshots stay. "
       "A disabled old cron entry has to be switched on again by hand.",
       "Löscht Zeitplan, Einstellungen und diese Weboberfläche vom Host. Installierte Updates und Container-Snapshots "
       "bleiben. Einen stillgelegten alten Cron-Eintrag musst du selbst wieder einschalten.")}</p>
-{button(key, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</details></section>""", "10" if running or updating else "")
+{button(key, "/uninstall", t("Yes, remove everything", "Ja, alles entfernen"))}</div>""")
+    kind = TYPES.get(st.get("TYPE"))
+    info = " · ".join(filter(None, (kind and t(*kind), own.get("NODE"))))
+    return page(lang, "Proxmox Auto-Update", f"""{header_html(lang, s, info)}{message}
+{news}{old}<section class="card">{state}</section>
+<section class="card set"><h2>{t("Settings", "Einstellungen")}{where}</h2>
+{schedule}{containers_html(lang, key, st)}{notifications}{remove}</section>""", "10" if running or updating else "")
 
 
 CHECKS = {"cluster_ok": ("Cluster", "Cluster"), "tasks_ok": ("Running tasks", "Laufende Aufgaben"),

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 – 2026-12-31
+
+- **Tidier web interface.** The version of the tool is at the top: up to date and when it was last checked, or a new version
+  with the button to update. In a cluster this is there on every node you choose.
+- "Update host now", the log and the check of the restart conditions are next to the next and the last run.
+- Schedule, containers and notifications are folded up and show what is set. Click one to change it.
+- The nodes of a cluster take up less space, and the chosen one is marked.
+
 ## 0.7.2 – 2026-12-30
 
 - **Fixed: no report although updates were installed.** The setting "Only if there is something to do" only reported

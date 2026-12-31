@@ -15,7 +15,7 @@ to** (usually after a new kernel) and **only if it is safe** at that moment.
 The web interface is available in **English and German**.
 
 <p align="center">
-  <img src=".github/readme/overview-en.png" alt="Schedule: weekdays, time, how often, automatic restart" width="80%"><br>
+  <img src=".github/readme/overview-en.png" alt="Overview: version, next update, last run and settings" width="80%"><br>
   <sub>Schedule: weekdays, time, how often, automatic restart</sub>
 </p>
 
@@ -46,9 +46,10 @@ In a cluster, one node is enough to start with, see [Cluster](#cluster).
 ### Updating the tool
 
 It never updates itself, but it tells you: once a day it looks on GitHub for a new release. If there is one, you get
-**one** mail, and the web interface shows a button to update to it. You can also look for a new version right away. Your
-settings are kept, and if the new web interface does not start, the old version is put back. Running the installation
-command again works as well. In a cluster, the button updates all nodes.
+**one** mail, and the web interface shows a button at the top to update to it. Otherwise it says there that you are up
+to date, and when it last looked. You can also look for a new version right away. Your settings are kept, and if the new
+web interface does not start, the old version is put back. Running the installation command again works as well. In a
+cluster, the button updates all nodes.
 
 The daily check can be switched off in the web interface.
 
