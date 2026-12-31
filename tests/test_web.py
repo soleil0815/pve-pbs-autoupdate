@@ -162,6 +162,12 @@ class Input(unittest.TestCase):
             self.assertIn(there, html)
             self.assertNotIn(gone, html)
 
+    def test_browser_title_names_the_program(self):
+        s = {"csrf": "x", "name": "root@pam"}
+        for html in (web.login_page("de", []), web.tfa_page("de", "x"), web.log_page("de", s, ""), web.check_page("de", s, "")):
+            self.assertIn("<title>Proxmox Auto-Update – ", html)
+        self.assertIn("<title>Proxmox Auto-Update</title>", web.page("de", "Proxmox Auto-Update", ""))
+
     def test_output_is_escaped(self):
         bad = "<script>"
         s = {"csrf": "x", "name": bad}

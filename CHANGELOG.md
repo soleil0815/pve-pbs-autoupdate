@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 – 2026-12-31
+
+- The browser tab shows the name of the program on every page, for example "Proxmox Auto-Update – Sign in".
+
 ## 0.8.0 – 2026-12-31
 
 - **Tidier web interface.** The version of the tool is at the top: up to date and when it was last checked, or a new version
